@@ -34,7 +34,7 @@ def extract_studio_rgba(img_bgr: np.ndarray) -> np.ndarray:
     dist = np.linalg.norm(diff, axis=2)
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(
-        (dist < 14.5).astype(np.uint8)
+        (dist < 18.0).astype(np.uint8)
     )
     bg_mask = np.zeros((h, w), dtype=np.uint8)
     for i in range(1, num_labels):
@@ -42,11 +42,37 @@ def extract_studio_rgba(img_bgr: np.ndarray) -> np.ndarray:
         x, y = stats[i, cv2.CC_STAT_LEFT], stats[i, cv2.CC_STAT_TOP]
         comp = labels == i
         mean_bgr = img_f[comp].mean(axis=0)
+        # Keep eye whites/catchlights untouched
         if 375 <= x <= 490 and 190 <= y <= 235:
             continue
-        min_area = 4 if (240 <= y <= 280 and 350 <= x <= 515) else 15
-        if area >= min_area and np.linalg.norm(mean_bgr - bg) < 8.5:
+        # Background is cool-grey (B >= R); cream clothing/shoes/skin are warm (R > B)
+        is_cool = (mean_bgr[0] - mean_bgr[2]) >= -1.5
+        if area >= 3 and is_cool and np.linalg.norm(mean_bgr - bg) < 15.0:
             bg_mask[comp] = 255
+        elif area >= 15 and np.linalg.norm(mean_bgr - bg) < 8.5:
+            bg_mask[comp] = 255
+
+    # Also treat tiny bright low-saturation pockets adjacent to bg_mask OR enclosed narrow gaps (fingers/hair) as bg
+    sat = np.max(img_f, axis=2) - np.min(img_f, axis=2)
+    min_c = np.min(img_f, axis=2)
+    low_sat_bright = (dist < 38.0) & (sat < 28.0) & (min_c > 188.0)
+    near_bg = cv2.dilate(bg_mask, np.ones((7, 7), dtype=np.uint8), iterations=1) > 0
+    eye_protect = np.zeros((h, w), dtype=bool)
+    eye_protect[185:236, 375:490] = True
+    bg_mask[low_sat_bright & near_bg & (~eye_protect)] = 255
+
+    # Narrow finger-gap slits (warm peach bleed lifts R slightly while B remains > 180 and sat < 42)
+    finger_zone = np.zeros((h, w), dtype=bool)
+    finger_zone[618:655, 215:265] = True
+    finger_zone[618:655, 599:649] = True
+    finger_gap = finger_zone & (sat < 42.0) & (min_c > 178.0) & (dist < 58.0)
+    bg_mask[finger_gap] = 255
+
+    # Also clear any tiny cool-white anti-aliased edge specs outside the jawline (y=248..274)
+    jaw_gap = np.zeros((h, w), dtype=bool)
+    jaw_gap[248:274, 386:478] = True
+    # Skin is warm (R - B > 32); background rim pixels have R - B <= 28 and bright B > 180
+    bg_mask[jaw_gap & (img_f[:, :, 0] > 175.0) & ((img_f[:, :, 2] - img_f[:, :, 0]) < 28.0)] = 255
 
     dist_to_bg = cv2.distanceTransform(255 - bg_mask, cv2.DIST_L2, 5)
 
@@ -88,7 +114,7 @@ def extract_studio_rgba(img_bgr: np.ndarray) -> np.ndarray:
     halo_zone[35:148, 340:525] = True
     warmth = img_f[:, :, 2] - img_f[:, :, 0]
     glow_px = halo_zone & (bg_mask == 0) & (dist < 115.0)
-    cool_haze = glow_px & (warmth < 4.5) & (dist < 24.0)
+    cool_haze = glow_px & (warmth < 9.0) & (dist < 38.0)
     alpha[cool_haze] = 0.0
     soft_glow = glow_px & (~cool_haze) & (dist < 95.0)
     alpha_glow = np.clip(
@@ -217,8 +243,8 @@ def build_all() -> None:
 
     halo_mask = np.zeros((h, w), dtype=np.float32)
     for x in range(365, 500):
-        if 373 <= x <= 395 or 469 <= x <= 491:
-            limit_y = y_hb[x] + 3.5
+        if 365 <= x <= 396 or 468 <= x <= 499:
+            limit_y = y_hb[x] + 2.5
         else:
             limit_y = y_hb[x] - 1.5
         for y in range(42, int(limit_y) + 3):
@@ -364,37 +390,42 @@ def build_all() -> None:
     head_rgba[:, :, :3] = cv2.cvtColor(head_rgb_bgr, cv2.COLOR_BGR2RGB)
     head_bbox = save_crop(head_rgba, (338, 104, 526, 286), LAYERS_DIR / "head_base.png")
 
-    # 5. BODY BASE (Cleanly cut below real chin y=276 + narrow extended neck + tidy shoulders)
+    # 5. BODY BASE (Cleanly cut below chin/jaw & collar gaps + pure center neck)
     body_rgba = full_rgba.copy()
     head_cut_body = poly_mask(
         h, w,
-        [(334, 240), (530, 240), (506, 246), (498, 248), (496, 271), (491, 284), (482, 284), (478, 270),
-         (475, 246), (469, 256), (459, 265), (449, 271), (439, 276), (432, 278), (425, 276),
-         (415, 271), (405, 265), (395, 256), (389, 246),
-         (386, 270), (382, 284), (373, 284), (368, 271), (366, 248), (358, 246)],
-        feather=0.7,
+        [(334, 240), (530, 240), (506, 246), (500, 248), (498, 267), (491, 284), (482, 284), (476, 266),
+         (476, 267), (464, 267), (450, 272), (439, 277), (432, 279), (425, 277),
+         (414, 272), (400, 267), (388, 267),
+         (388, 266), (382, 284), (373, 284), (366, 267), (364, 248), (358, 246)],
+        feather=0.5,
     )
     body_cut_top = np.ones((h, w), dtype=np.float32)
-    body_cut_top[:247, :] = 0.0
+    body_cut_top[:250, :] = 0.0
+    # Zero out any stray collar-gap pixels above y=268 between hood & chin (x=385..415 and 449..479)
+    body_cut_top[246:269, 385:416] = 0.0
+    body_cut_top[246:269, 448:479] = 0.0
     pt_alpha_sum = np.clip((pt_l_rgba[:, :, 3] + pt_r_rgba[:, :, 3]).astype(np.float32) / 255.0, 0.0, 1.0)
     body_alpha = full_rgba[:, :, 3].astype(np.float32) * body_cut_top * (1.0 - head_cut_body) * (1.0 - pt_alpha_sum)
     body_rgba[:, :, 3] = np.clip(body_alpha, 0, 255).astype(np.uint8)
 
-    # Extend ONLY the narrow inner neck column (x=420..444) cleanly behind the chin (y=256..278)
-    for y in range(256, 278):
-        body_rgba[y, 420:444] = full_rgba[278, 420:444]
+    # Extend full neck column (x=415..449) cleanly behind the chin up through y=280 so zero seam remains
+    for y in range(260, 281):
+        body_rgba[y, 415:449] = full_rgba[281, 415:449]
 
-    # Reconstruct ONLY the outer hoodie collar/shoulder covered by lower pigtail curls & thin side-locks
+    # Reconstruct ONLY the tiny parts strictly INSIDE the hoodie/collar covered by front hair locks or pigtail grazing
     body_bgr = cv2.cvtColor(body_rgba[:, :, :3], cv2.COLOR_RGB2BGR)
     body_solid = body_rgba[:, :, 3] > 180
-    l_shoulder_env = poly_mask(h, w, [(355, 252), (328, 257), (313, 276), (305, 305), (299, 336), (294, 360), (355, 360), (355, 252)], feather=0) > 0.5
-    r_shoulder_env = poly_mask(h, w, [(509, 252), (536, 257), (551, 276), (559, 305), (565, 336), (570, 360), (509, 360), (509, 252)], feather=0) > 0.5
-    l_lock_fill = poly_mask(h, w, [(369, 260), (385, 260), (385, 285), (369, 285)], feather=0) > 0.5
-    r_lock_fill = poly_mask(h, w, [(479, 260), (495, 260), (495, 285), (479, 285)], feather=0) > 0.5
-    fill_px = (l_shoulder_env | r_shoulder_env | l_lock_fill | r_lock_fill) & (~body_solid)
+    # Strict inner-jacket graze zone at (x=322..338, y=306..328) & mirrored right side (526..542)
+    l_graze = poly_mask(h, w, [(326, 306), (340, 306), (340, 330), (320, 330)], feather=0) > 0.5
+    r_graze = poly_mask(h, w, [(524, 306), (538, 306), (544, 330), (524, 330)], feather=0) > 0.5
+    # Strict lower front-lock cover BELOW top rim of cream hood (y>=269, x=372..385 & 479..492)
+    l_lock_fill = poly_mask(h, w, [(372, 269), (386, 269), (386, 286), (372, 286)], feather=0) > 0.5
+    r_lock_fill = poly_mask(h, w, [(478, 269), (492, 269), (492, 286), (478, 286)], feather=0) > 0.5
+    fill_px = (l_graze | r_graze | l_lock_fill | r_lock_fill) & (~body_solid)
     reconstruct_mask = np.zeros((h, w), dtype=np.uint8)
     reconstruct_mask[fill_px] = 255
-    body_bgr = cv2.inpaint(body_bgr, reconstruct_mask, 6, cv2.INPAINT_TELEA)
+    body_bgr = cv2.inpaint(body_bgr, reconstruct_mask, 5, cv2.INPAINT_TELEA)
     body_rgba[:, :, :3] = cv2.cvtColor(body_bgr, cv2.COLOR_BGR2RGB)
     body_rgba[:, :, 3][fill_px] = 255
     body_bbox = save_crop(body_rgba, (195, 240, 669, 1110), LAYERS_DIR / "body.png")
