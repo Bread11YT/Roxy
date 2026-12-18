@@ -1,0 +1,309 @@
+{
+  "canvas": [
+    864,
+    1152
+  ],
+  "feet_anchor": [
+    432,
+    1102
+  ],
+  "head_pivot": [
+    432,
+    274
+  ],
+  "pigtail_left_pivot": [
+    350,
+    145
+  ],
+  "pigtail_right_pivot": [
+    514,
+    145
+  ],
+  "eye_left_center": [
+    403,
+    214
+  ],
+  "eye_right_center": [
+    461,
+    214
+  ],
+  "left_sclera_poly": [
+    [
+      387,
+      211
+    ],
+    [
+      390,
+      206
+    ],
+    [
+      396,
+      204
+    ],
+    [
+      404,
+      204
+    ],
+    [
+      410,
+      206
+    ],
+    [
+      414,
+      211
+    ],
+    [
+      411,
+      220
+    ],
+    [
+      405,
+      224
+    ],
+    [
+      396,
+      224
+    ],
+    [
+      390,
+      219
+    ]
+  ],
+  "right_sclera_poly": [
+    [
+      450,
+      211
+    ],
+    [
+      454,
+      206
+    ],
+    [
+      460,
+      204
+    ],
+    [
+      468,
+      204
+    ],
+    [
+      474,
+      206
+    ],
+    [
+      477,
+      211
+    ],
+    [
+      474,
+      219
+    ],
+    [
+      468,
+      224
+    ],
+    [
+      459,
+      224
+    ],
+    [
+      453,
+      220
+    ]
+  ],
+  "lid_rgb": [
+    252,
+    223,
+    195
+  ],
+  "hit_zones": {
+    "head": [
+      355,
+      45,
+      509,
+      274
+    ],
+    "headphones": [
+      342,
+      110,
+      522,
+      248
+    ],
+    "toast": [
+      274,
+      494,
+      376,
+      610
+    ],
+    "baguette": [
+      502,
+      466,
+      600,
+      692
+    ]
+  },
+  "layers": {
+    "body": {
+      "file": "body.png",
+      "rect": [
+        195,
+        240,
+        474,
+        870
+      ]
+    },
+    "pigtail_left": {
+      "file": "pigtail_left.png",
+      "rect": [
+        240,
+        110,
+        120,
+        255
+      ]
+    },
+    "pigtail_right": {
+      "file": "pigtail_right.png",
+      "rect": [
+        504,
+        110,
+        120,
+        255
+      ]
+    },
+    "head_base": {
+      "file": "head_base.png",
+      "rect": [
+        338,
+        104,
+        188,
+        182
+      ]
+    },
+    "halo": {
+      "file": "halo.png",
+      "rect": [
+        362,
+        42,
+        140,
+        92
+      ]
+    },
+    "bangs_front": {
+      "file": "bangs_front.png",
+      "rect": [
+        376,
+        172,
+        112,
+        31
+      ]
+    },
+    "iris_left": {
+      "file": "iris_left.png",
+      "rect": [
+        392,
+        203,
+        22,
+        22
+      ]
+    },
+    "iris_right": {
+      "file": "iris_right.png",
+      "rect": [
+        450,
+        203,
+        22,
+        22
+      ]
+    },
+    "blush": {
+      "file": "blush.png",
+      "rect": [
+        380,
+        220,
+        104,
+        24
+      ]
+    },
+    "mouth_neutral": {
+      "file": "mouth_neutral.png",
+      "rect": [
+        417,
+        245,
+        30,
+        13
+      ]
+    },
+    "mouth_happy": {
+      "file": "mouth_happy.png",
+      "rect": [
+        414,
+        237,
+        36,
+        21
+      ]
+    },
+    "mouth_cat": {
+      "file": "mouth_cat.png",
+      "rect": [
+        414,
+        239,
+        36,
+        17
+      ]
+    },
+    "mouth_sleepy": {
+      "file": "mouth_sleepy.png",
+      "rect": [
+        418,
+        239,
+        28,
+        17
+      ]
+    },
+    "mouth_surprised": {
+      "file": "mouth_surprised.png",
+      "rect": [
+        416,
+        237,
+        32,
+        21
+      ]
+    },
+    "eyes_happy": {
+      "file": "eyes_happy.png",
+      "rect": [
+        378,
+        178,
+        108,
+        58
+      ]
+    },
+    "eyes_wink_right": {
+      "file": "eyes_wink_right.png",
+      "rect": [
+        442,
+        180,
+        44,
+        54
+      ]
+    },
+    "eyes_sleepy": {
+      "file": "eyes_sleepy.png",
+      "rect": [
+        378,
+        178,
+        108,
+        58
+      ]
+    },
+    "eyes_surprised": {
+      "file": "eyes_surprised.png",
+      "rect": [
+        378,
+        178,
+        108,
+        58
+      ]
+    }
+  }
+}

@@ -1,0 +1,274 @@
+"""Animation state machine, spring-pendulum physics, and floating particles."""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Spring1D:
+    """Damped harmonic spring for hair/body sway."""
+
+    value: float = 0.0
+    velocity: float = 0.0
+    stiffness: float = 130.0
+    damping: float = 8.5
+
+    def step(self, dt: float, target: float = 0.0, impulse: float = 0.0) -> float:
+        self.velocity += impulse
+        accel = -self.stiffness * (self.value - target) - self.damping * self.velocity
+        self.velocity += accel * dt
+        self.value += self.velocity * dt
+        return self.value
+
+
+@dataclass
+class Particle:
+    """Floating visual effect particle (sparkle, heart, zzz, note)."""
+
+    kind: str  # "sparkle" | "heart" | "z" | "note"
+    x: float  # canvas coordinates (0..864)
+    y: float  # canvas coordinates (0..1152)
+    vx: float
+    vy: float
+    age: float = 0.0
+    lifetime: float = 1.4
+    size: float = 14.0
+    phase: float = 0.0
+
+
+@dataclass
+class RigState:
+    """Instantaneous render parameters computed each frame."""
+
+    breath: float = 0.0
+    halo_bob: float = 0.0
+    halo_glow: float = 0.5
+    head_tilt_deg: float = 0.0
+    head_dx: float = 0.0
+    head_dy: float = 0.0
+    body_tilt_deg: float = 0.0
+    pigtail_left_deg: float = 0.0
+    pigtail_right_deg: float = 0.0
+    look_x: float = 0.0  # -1..1
+    look_y: float = 0.0  # -1..1
+    blink: float = 0.0  # 0 (open) .. 1 (closed)
+    mood: str = "neutral"  # neutral | happy | wink | sleepy | surprised
+    mouth: str = "neutral"  # neutral | happy | cat | sleepy | surprised
+    blush_alpha: float = 0.0
+    particles: list[Particle] = field(default_factory=list)
+
+
+class CompanionAnimator:
+    """Drives natural 60 FPS animations, blinking, gaze, moods, and physics."""
+
+    def __init__(self) -> None:
+        self.time_sec: float = 0.0
+        self.state = RigState()
+
+        self.pigtail_l = Spring1D(stiffness=115.0, damping=6.2)
+        self.pigtail_r = Spring1D(stiffness=115.0, damping=6.2)
+        self.body_spring = Spring1D(stiffness=160.0, damping=11.0)
+
+        self._target_look_x: float = 0.0
+        self._target_look_y: float = 0.0
+        self._saccade_x: float = 0.0
+        self._saccade_y: float = 0.0
+        self._next_saccade_t: float = 3.0
+
+        self._next_blink_t: float = 2.6
+        self._blink_timer: float = -1.0
+        self._blink_duration: float = 0.17
+        self._double_blink_queued: bool = False
+
+        self._forced_mood: str = "auto"
+        self._temp_mood: str | None = None
+        self._temp_mood_until: float = 0.0
+
+        self._speaking_until: float = 0.0
+        self._blush_target: float = 0.0
+
+        self._is_dragging: bool = False
+        self._is_sleepy_idle: bool = False
+        self._next_zzz_t: float = 0.0
+
+    def set_forced_mood(self, mood: str) -> None:
+        self._forced_mood = mood
+
+    def set_idle_sleep(self, sleeping: bool) -> None:
+        if sleeping and not self._is_sleepy_idle:
+            self._next_zzz_t = self.time_sec + 0.4
+        self._is_sleepy_idle = sleeping
+
+    def set_dragging(self, dragging: bool) -> None:
+        self._is_dragging = dragging
+
+    def trigger_mood(self, mood: str, duration: float = 2.4, blush: bool = False) -> None:
+        self._temp_mood = mood
+        self._temp_mood_until = self.time_sec + duration
+        if blush:
+            self._blush_target = 1.0
+
+    def trigger_speaking(self, duration: float = 2.2) -> None:
+        self._speaking_until = max(self._speaking_until, self.time_sec + duration)
+
+    def set_gaze_target(self, nx: float, ny: float) -> None:
+        self._target_look_x = max(-1.0, min(1.0, nx))
+        self._target_look_y = max(-1.0, min(1.0, ny))
+
+    def apply_drag_velocity(self, vx_px_per_sec: float, vy_px_per_sec: float) -> None:
+        """Apply horizontal/vertical drag impulse to hair and body tilt."""
+        # Clamp impulse so dragging feels lively without spinning out
+        imp_x = max(-220.0, min(220.0, vx_px_per_sec * 0.14))
+        imp_y = max(-90.0, min(90.0, vy_px_per_sec * 0.05))
+        self.pigtail_l.velocity += -imp_x * 0.55 - imp_y * 0.20
+        self.pigtail_r.velocity += -imp_x * 0.55 + imp_y * 0.20
+        self.body_spring.velocity += imp_x * 0.16
+
+    def spawn_burst(self, kind: str, cx: float, cy: float, count: int = 5) -> None:
+        for _ in range(count):
+            angle = random.uniform(-math.pi * 0.85, -math.pi * 0.15)
+            speed = random.uniform(28.0, 68.0)
+            self.state.particles.append(
+                Particle(
+                    kind=kind,
+                    x=cx + random.uniform(-34.0, 34.0),
+                    y=cy + random.uniform(-16.0, 14.0),
+                    vx=math.cos(angle) * speed,
+                    vy=math.sin(angle) * speed - 18.0,
+                    lifetime=random.uniform(1.0, 1.7),
+                    size=random.uniform(13.0, 21.0),
+                    phase=random.uniform(0.0, math.tau),
+                )
+            )
+
+    def _resolve_mood(self) -> str:
+        if self._temp_mood is not None and self.time_sec < self._temp_mood_until:
+            return self._temp_mood
+        self._temp_mood = None
+        if self._forced_mood != "auto":
+            return self._forced_mood
+        if self._is_sleepy_idle:
+            return "sleepy"
+        return "neutral"
+
+    def step(self, dt: float) -> RigState:
+        dt = max(0.001, min(0.05, dt))
+        self.time_sec += dt
+        t = self.time_sec
+
+        mood = self._resolve_mood()
+        self.state.mood = mood
+
+        # Breathing & floating halo
+        breath_speed = 1.15 if mood == "sleepy" else 1.65
+        self.state.breath = 0.5 + 0.5 * math.sin(t * breath_speed)
+        self.state.halo_bob = math.sin(t * 2.1) * 3.8
+        self.state.halo_glow = 0.55 + 0.45 * math.sin(t * 2.7)
+
+        # Occasional subtle idle eye glance saccades
+        if t >= self._next_saccade_t:
+            self._saccade_x = random.uniform(-0.14, 0.14)
+            self._saccade_y = random.uniform(-0.09, 0.09)
+            self._next_saccade_t = t + random.uniform(2.5, 5.8)
+
+        gx = self._target_look_x + self._saccade_x * 0.45
+        gy = self._target_look_y + self._saccade_y * 0.45
+        lerp = 1.0 - math.exp(-11.0 * dt)
+        self.state.look_x += (gx - self.state.look_x) * lerp
+        self.state.look_y += (gy - self.state.look_y) * lerp
+
+        # Natural blinking
+        if self._blink_timer < 0.0 and t >= self._next_blink_t:
+            self._blink_timer = 0.0
+            if not self._double_blink_queued and random.random() < 0.22:
+                self._double_blink_queued = True
+                self._next_blink_t = t + 0.28
+            else:
+                self._double_blink_queued = False
+                self._next_blink_t = t + random.uniform(2.4, 5.8)
+
+        if self._blink_timer >= 0.0:
+            self._blink_timer += dt
+            u = self._blink_timer / self._blink_duration
+            if u >= 1.0:
+                self._blink_timer = -1.0
+                self.state.blink = 0.0
+            else:
+                # Quick close (0..0.4), brief hold, smooth open (0.5..1.0)
+                self.state.blink = math.sin(min(1.0, u) * math.pi) ** 0.75
+        else:
+            self.state.blink = 0.0
+
+        # Head follows gaze softly + breathing counter-bob
+        target_head_tilt = self.state.look_x * 2.4 + math.sin(t * 0.9) * 0.65
+        if mood == "happy":
+            target_head_tilt += math.sin(t * 6.5) * 1.4
+        elif mood == "sleepy":
+            target_head_tilt = 2.6 + math.sin(t * 0.8) * 1.1
+        self.state.head_tilt_deg += (target_head_tilt - self.state.head_tilt_deg) * (1.0 - math.exp(-7.5 * dt))
+        self.state.head_dx = self.state.look_x * 3.0
+        self.state.head_dy = self.state.look_y * 1.8 - self.state.breath * 1.4
+
+        # Pigtail breeze + drag spring physics
+        breeze_l = math.sin(t * 1.45) * 1.8 + math.sin(t * 2.9) * 0.5 - self.state.head_tilt_deg * 0.35
+        breeze_r = math.sin(t * 1.45 + 0.55) * 1.8 + math.sin(t * 2.9 + 0.4) * 0.5 - self.state.head_tilt_deg * 0.35
+        if self._is_dragging:
+            breeze_l *= 0.4
+            breeze_r *= 0.4
+        self.state.pigtail_left_deg = max(-18.0, min(18.0, self.pigtail_l.step(dt, breeze_l)))
+        self.state.pigtail_right_deg = max(-18.0, min(18.0, self.pigtail_r.step(dt, breeze_r)))
+        self.state.body_tilt_deg = max(-10.0, min(10.0, self.body_spring.step(dt, 0.0)))
+
+        # Blush smoothly fades in/out
+        blush_goal = 1.0 if mood == "happy" else (0.55 if mood == "wink" else self._blush_target)
+        if self._temp_mood is None:
+            self._blush_target = 0.0
+        self.state.blush_alpha += (blush_goal - self.state.blush_alpha) * (1.0 - math.exp(-6.0 * dt))
+
+        # Speaking mouth lip-sync while speech bubble is active
+        if t < self._speaking_until and mood not in ("surprised",):
+            cycle = int((t * 8.5) % 4)
+            if mood == "happy":
+                self.state.mouth = ["happy", "sleepy", "happy", "neutral"][cycle]
+            else:
+                self.state.mouth = ["neutral", "sleepy", "happy", "sleepy"][cycle]
+        else:
+            self.state.mouth = {
+                "neutral": "neutral",
+                "happy": "happy",
+                "wink": "cat",
+                "sleepy": "sleepy",
+                "surprised": "surprised",
+            }.get(mood, "neutral")
+
+        # Periodic sleepy "z" particles when dozing
+        if mood == "sleepy" and t >= self._next_zzz_t:
+            self._next_zzz_t = t + random.uniform(1.1, 1.8)
+            self.state.particles.append(
+                Particle(
+                    kind="z",
+                    x=475.0 + random.uniform(-10.0, 12.0),
+                    y=128.0,
+                    vx=12.0,
+                    vy=-28.0,
+                    lifetime=1.8,
+                    size=16.0,
+                    phase=random.uniform(0, math.tau),
+                )
+            )
+
+        # Update active particles
+        alive: list[Particle] = []
+        for p in self.state.particles:
+            p.age += dt
+            if p.age < p.lifetime:
+                p.x += p.vx * dt + math.sin(p.age * 4.5 + p.phase) * 9.0 * dt
+                p.y += p.vy * dt
+                p.vy *= 0.985
+                alive.append(p)
+        self.state.particles = alive
+
+        return self.state

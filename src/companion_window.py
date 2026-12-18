@@ -1,0 +1,573 @@
+"""Main transparent always-on-top Windows desktop companion window and tray controller."""
+
+from __future__ import annotations
+
+import math
+import random
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QGuiApplication, QIcon, QPainter
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
+
+from .config import ASSETS_DIR, CompanionSettings, load_settings, save_settings
+from .personality import (
+    DRAG_LAND_LINES,
+    DRAG_START_LINES,
+    SLEEPY_LINES,
+    WAKE_LINES,
+    pick_greeting,
+    pick_zone_line,
+)
+from .physics import CompanionAnimator
+from .rig_renderer import CharacterRigRenderer
+from .widgets import CustomTimerDialog, QuickNotesDialog, SpeechBubble
+
+
+MENU_QSS = """
+QMenu {
+    background-color: #1D1916;
+    color: #F8EFE2;
+    border: 1px solid #E89A25;
+    border-radius: 8px;
+    padding: 5px;
+    font-family: "Segoe UI";
+    font-size: 13px;
+}
+QMenu::item {
+    padding: 6px 24px 6px 14px;
+    border-radius: 5px;
+}
+QMenu::item:selected {
+    background-color: #3A2E20;
+    color: #FFD17A;
+}
+QMenu::separator {
+    height: 1px;
+    background: #4A3924;
+    margin: 4px 8px;
+}
+"""
+
+
+class CompanionWindow(QWidget):
+    """Frameless transparent desktop assistant powered by 60 FPS layered 2D rig."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.settings: CompanionSettings = load_settings()
+        self.renderer = CharacterRigRenderer()
+        self.animator = CompanionAnimator()
+        self.animator.set_forced_mood(self.settings.forced_mood)
+
+        self.bubble = SpeechBubble()
+
+        # Auto-pick comfortable scale on first run (~47% of screen height)
+        screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        if self.settings.scale <= 0.0:
+            self.settings.scale = round(
+                max(0.32, min(0.75, (avail.height() * 0.46) / self.renderer.canvas_h)),
+                3,
+            )
+
+        self._apply_window_flags(initial=True)
+        self._sync_window_size()
+        if self.settings.pos_x is None or self.settings.pos_y is None:
+            self.reset_position(save=False)
+        else:
+            self.move(self.settings.pos_x, self.settings.pos_y)
+            self._clamp_to_screens()
+
+        # Interaction tracking state
+        self._dragging = False
+        self._drag_started_moved = False
+        self._drag_offset = QPoint()
+        self._press_global = QPoint()
+        self._last_drag_global = QPoint()
+        self._last_drag_time = time.monotonic()
+
+        # Headpat hover tracking
+        self._head_hover_travel = 0.0
+        self._last_head_hover_x: float | None = None
+        self._last_headpat_time = 0.0
+
+        # Idle detection
+        self._last_cursor_pos = QCursor.pos()
+        self._last_activity_time = time.monotonic()
+        self._was_auto_sleeping = False
+
+        # Active reminder timer
+        self._reminder_timer = QTimer(self)
+        self._reminder_timer.setSingleShot(True)
+        self._reminder_timer.timeout.connect(self._on_reminder_fired)
+        self._reminder_label: str = ""
+
+        # System Tray
+        self._setup_tray()
+
+        # 60 FPS animation loop
+        self._last_frame_time = time.monotonic()
+        self._frame_timer = QTimer(self)
+        self._frame_timer.timeout.connect(self._on_tick)
+        self._frame_timer.start(16)
+
+        self.show()
+        if self.settings.enable_bubbles:
+            QTimer.singleShot(650, lambda: self._say(pick_greeting(), mood="happy", duration=4.5))
+
+    def _apply_window_flags(self, initial: bool = False) -> None:
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
+        if self.settings.always_on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        if self.settings.click_through:
+            flags |= Qt.WindowType.WindowTransparentForInput
+        self.setWindowFlags(flags)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, self.settings.click_through)
+        self.setMouseTracking(True)
+        self.bubble.set_always_on_top(self.settings.always_on_top)
+        if not initial:
+            self.show()
+
+    def _sync_window_size(self) -> None:
+        w = max(160, int(round(self.renderer.canvas_w * self.settings.scale)))
+        h = max(210, int(round(self.renderer.canvas_h * self.settings.scale)))
+        self.setFixedSize(w, h)
+
+    def _clamp_to_screens(self) -> None:
+        center = self.frameGeometry().center()
+        screen = QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        # Allow padding around character so sneakers can sit right on top of taskbar
+        feet_y_local = int(round(self.renderer.feet_anchor.y() * self.settings.scale))
+        max_x = avail.right() - int(self.width() * 0.72)
+        min_x = avail.left() - int(self.width() * 0.28)
+        max_y = avail.bottom() - feet_y_local + 2
+        min_y = avail.top() - int(42 * self.settings.scale)
+        nx = max(min_x, min(max_x, self.x()))
+        ny = max(min_y, min(max_y, self.y()))
+        self.move(nx, ny)
+
+    def reset_position(self, save: bool = True) -> None:
+        screen = QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        feet_y_local = int(round(self.renderer.feet_anchor.y() * self.settings.scale))
+        x = avail.right() - int(self.width() * 0.85) - 24
+        y = avail.bottom() - feet_y_local + 1
+        self.move(x, y)
+        self.settings.pos_x = self.x()
+        self.settings.pos_y = self.y()
+        if save:
+            save_settings(self.settings)
+        self._update_bubble_position()
+
+    def _head_anchor_global(self) -> QPoint:
+        hx = int(round(self.x() + 432 * self.settings.scale))
+        hy = int(round(self.y() + 55 * self.settings.scale))
+        return QPoint(hx, hy)
+
+    def _update_bubble_position(self) -> None:
+        if self.bubble.isVisible():
+            self.bubble.reposition(self._head_anchor_global(), self.width())
+
+    def _say(self, text: str, mood: str | None = None, duration: float = 4.2, blush: bool = False) -> None:
+        if mood:
+            self.animator.trigger_mood(mood, duration=min(2.8, duration), blush=blush)
+        self.animator.trigger_speaking(min(2.4, duration * 0.6))
+        if self.settings.enable_bubbles:
+            self.bubble.show_message(text, self._head_anchor_global(), self.width(), int(duration * 1000))
+
+    def _to_canvas_point(self, local_pos: QPointF) -> QPointF:
+        return QPointF(local_pos.x() / self.settings.scale, local_pos.y() / self.settings.scale)
+
+    def _on_tick(self) -> None:
+        now = time.monotonic()
+        dt = now - self._last_frame_time
+        self._last_frame_time = now
+
+        cursor = QCursor.pos()
+        if (cursor - self._last_cursor_pos).manhattanLength() > 3:
+            self._last_cursor_pos = cursor
+            self._last_activity_time = now
+            if self._was_auto_sleeping:
+                self._was_auto_sleeping = False
+                self.animator.set_idle_sleep(False)
+
+        # Check auto-idle sleep
+        if self.settings.enable_idle_sleep and self.settings.forced_mood == "auto":
+            idle_sec = now - self._last_activity_time
+            should_sleep = idle_sec >= self.settings.idle_sleep_seconds
+            if should_sleep and not self._was_auto_sleeping:
+                self._was_auto_sleeping = True
+                self.animator.set_idle_sleep(True)
+                self._say(random.choice(SLEEPY_LINES), duration=4.5)
+
+        # Global cursor tracking vector from her eyes
+        if self.settings.track_cursor and not self._was_auto_sleeping:
+            eye_gx = self.x() + 432.0 * self.settings.scale
+            eye_gy = self.y() + 214.0 * self.settings.scale
+            dx = cursor.x() - eye_gx
+            dy = cursor.y() - eye_gy
+            nx = math.tanh(dx / 340.0)
+            ny = math.tanh(dy / 260.0)
+            self.animator.set_gaze_target(nx, ny)
+        else:
+            self.animator.set_gaze_target(0.0, 0.0)
+
+        self.animator.step(dt)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        self.renderer.render(painter, self.animator.state, self.settings.scale)
+
+    def mousePressEvent(self, event) -> None:
+        self._last_activity_time = time.monotonic()
+        if self._was_auto_sleeping:
+            self._was_auto_sleeping = False
+            self.animator.set_idle_sleep(False)
+            self._say(random.choice(WAKE_LINES), mood="surprised", duration=3.0)
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_global = event.globalPosition().toPoint()
+            self._last_drag_global = self._press_global
+            self._last_drag_time = time.monotonic()
+            self._drag_offset = self._press_global - self.frameGeometry().topLeft()
+            self._dragging = True
+            self._drag_started_moved = False
+            event.accept()
+        elif event.button() == Qt.MouseButton.RightButton:
+            self._show_context_menu(event.globalPosition().toPoint())
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        gpos = event.globalPosition().toPoint()
+        self._last_activity_time = time.monotonic()
+
+        if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
+            if self.settings.lock_position:
+                return
+            if not self._drag_started_moved and (gpos - self._press_global).manhattanLength() >= 6:
+                self._drag_started_moved = True
+                self.animator.set_dragging(True)
+                if random.random() < 0.45:
+                    self._say(random.choice(DRAG_START_LINES), mood="surprised", duration=2.4)
+
+            if self._drag_started_moved:
+                now = time.monotonic()
+                dt = max(0.008, now - self._last_drag_time)
+                vx = (gpos.x() - self._last_drag_global.x()) / dt
+                vy = (gpos.y() - self._last_drag_global.y()) / dt
+                self._last_drag_global = gpos
+                self._last_drag_time = now
+
+                self.animator.apply_drag_velocity(vx, vy)
+                if math.hypot(vx, vy) > 950.0:
+                    self.animator.trigger_mood("surprised", duration=0.8)
+
+                self.move(gpos - self._drag_offset)
+                self._update_bubble_position()
+            return
+
+        # Hover headpat detection (moving mouse across head without clicking!)
+        canvas_pt = self._to_canvas_point(event.position())
+        zone = self.renderer.hit_zone(canvas_pt)
+        if zone == "head" and not self._dragging:
+            if self._last_head_hover_x is not None:
+                self._head_hover_travel += abs(canvas_pt.x() - self._last_head_hover_x)
+            self._last_head_hover_x = canvas_pt.x()
+
+            now = time.monotonic()
+            if self._head_hover_travel > 85.0 and (now - self._last_headpat_time) > 2.8:
+                self._head_hover_travel = 0.0
+                self._last_headpat_time = now
+                self.animator.spawn_burst("heart", 432.0, 125.0, count=5)
+                self.animator.spawn_burst("sparkle", 432.0, 105.0, count=4)
+                self._say(pick_zone_line("head"), mood="happy", duration=3.4, blush=True)
+        else:
+            self._last_head_hover_x = None
+            self._head_hover_travel *= 0.85
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        was_drag = self._drag_started_moved
+        self._dragging = False
+        self._drag_started_moved = False
+        self.animator.set_dragging(False)
+
+        if was_drag:
+            # Snap feet smoothly onto taskbar if dropped near bottom of screen
+            screen = QGuiApplication.screenAt(self.frameGeometry().center()) or QGuiApplication.primaryScreen()
+            avail = screen.availableGeometry()
+            feet_global_y = self.y() + int(round(self.renderer.feet_anchor.y() * self.settings.scale))
+            if abs(feet_global_y - avail.bottom()) <= 28:
+                self.move(self.x(), avail.bottom() - int(round(self.renderer.feet_anchor.y() * self.settings.scale)) + 1)
+            self._clamp_to_screens()
+            self.settings.pos_x = self.x()
+            self.settings.pos_y = self.y()
+            save_settings(self.settings)
+            self._update_bubble_position()
+            if random.random() < 0.45:
+                self._say(random.choice(DRAG_LAND_LINES), mood="happy", duration=2.4)
+        else:
+            # Single click -> zone reaction
+            canvas_pt = self._to_canvas_point(event.position())
+            zone = self.renderer.hit_zone(canvas_pt)
+            if zone == "head":
+                self.animator.spawn_burst("heart", canvas_pt.x(), canvas_pt.y(), count=5)
+                self._say(pick_zone_line("head"), mood="happy", duration=3.5, blush=True)
+            elif zone == "headphones":
+                self.animator.spawn_burst("note", canvas_pt.x(), canvas_pt.y(), count=4)
+                self._say(pick_zone_line("headphones"), mood="wink", duration=3.8, blush=True)
+            elif zone in ("toast", "baguette"):
+                self.animator.spawn_burst("sparkle", canvas_pt.x(), canvas_pt.y(), count=5)
+                self._say(pick_zone_line(zone), mood="wink", duration=3.8)
+            else:
+                self.animator.spawn_burst("sparkle", canvas_pt.x(), canvas_pt.y(), count=4)
+                self._say(pick_zone_line("body"), mood="happy", duration=4.0)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.animator.spawn_burst("heart", 432.0, 140.0, count=6)
+            self.animator.spawn_burst("sparkle", 432.0, 110.0, count=6)
+            self._say(pick_greeting(), mood="happy", duration=4.2, blush=True)
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            step = 0.04 if delta > 0 else -0.04
+            self._set_scale(max(0.28, min(0.85, self.settings.scale + step)))
+            event.accept()
+
+    def _set_scale(self, new_scale: float) -> None:
+        # Keep feet anchored in place while resizing
+        old_feet_y = self.y() + int(round(self.renderer.feet_anchor.y() * self.settings.scale))
+        old_center_x = self.x() + int(round(432 * self.settings.scale))
+        self.settings.scale = round(new_scale, 3)
+        self._sync_window_size()
+        new_x = old_center_x - int(round(432 * self.settings.scale))
+        new_y = old_feet_y - int(round(self.renderer.feet_anchor.y() * self.settings.scale))
+        self.move(new_x, new_y)
+        self._clamp_to_screens()
+        self.settings.pos_x = self.x()
+        self.settings.pos_y = self.y()
+        save_settings(self.settings)
+        self._update_bubble_position()
+
+    def _start_timer(self, minutes: int, label: str) -> None:
+        self._reminder_label = label
+        self._reminder_timer.start(minutes * 60 * 1000)
+        self.animator.spawn_burst("sparkle", 432.0, 110.0, count=5)
+        self._say(f"Поставила таймер на {minutes} мин: «{label}»!", mood="wink", duration=3.8)
+
+    def _on_reminder_fired(self) -> None:
+        if self.settings.enable_sounds:
+            QApplication.beep()
+        if not self.isVisible():
+            self.show()
+        self._was_auto_sleeping = False
+        self.animator.set_idle_sleep(False)
+        self.animator.spawn_burst("sparkle", 432.0, 110.0, count=8)
+        self.animator.spawn_burst("heart", 432.0, 140.0, count=5)
+        self._say(f"Дзынь! {self._reminder_label}", mood="happy", duration=7.0, blush=True)
+
+    def _open_custom_timer(self) -> None:
+        dlg = CustomTimerDialog()
+        dlg.timer_requested.connect(self._start_timer)
+        dlg.exec()
+
+    def _open_notes(self) -> None:
+        dlg = QuickNotesDialog(self.settings.notes)
+
+        def on_saved(text: str) -> None:
+            self.settings.notes = text
+            save_settings(self.settings)
+            self._say("Заметки сохранены в блокнот!", mood="happy", duration=2.8)
+
+        dlg.notes_saved.connect(on_saved)
+        dlg.exec()
+
+    def _populate_menu(self, menu: QMenu) -> None:
+        menu.setStyleSheet(MENU_QSS)
+
+        # Mood submenu
+        mood_menu = menu.addMenu("Настроение")
+        mood_group = QActionGroup(mood_menu)
+        mood_group.setExclusive(True)
+        for key, label in [
+            ("auto", "Авто (живое поведение)"),
+            ("neutral", "Спокойная"),
+            ("happy", "Радостная (^ ^)"),
+            ("wink", "Подмигивает"),
+            ("sleepy", "Сонная"),
+        ]:
+            act = QAction(label, mood_menu, checkable=True)
+            act.setChecked(self.settings.forced_mood == key)
+            act.triggered.connect(lambda _chk, k=key: self._set_mood(k))
+            mood_group.addAction(act)
+            mood_menu.addAction(act)
+
+        # Timer submenu
+        timer_menu = menu.addMenu("Таймер / Напоминание")
+        for mins, title in [
+            (5, "Перерыв (5 мин)"),
+            (25, "Pomodoro (25 мин)"),
+            (45, "Выпить воды (45 мин)"),
+        ]:
+            a = QAction(title, timer_menu)
+            a.triggered.connect(lambda _chk, m=mins, t=title: self._start_timer(m, t))
+            timer_menu.addAction(a)
+        timer_custom = QAction("Свой таймер...", timer_menu)
+        timer_custom.triggered.connect(self._open_custom_timer)
+        timer_menu.addAction(timer_custom)
+        if self._reminder_timer.isActive():
+            timer_menu.addSeparator()
+            cancel_t = QAction(f"Отменить («{self._reminder_label}»)", timer_menu)
+            cancel_t.triggered.connect(self._cancel_timer)
+            timer_menu.addAction(cancel_t)
+
+        act_notes = QAction("Быстрые заметки...", menu)
+        act_notes.triggered.connect(self._open_notes)
+        menu.addAction(act_notes)
+
+        menu.addSeparator()
+
+        # Size submenu
+        size_menu = menu.addMenu("Размер")
+        for sc, label in [
+            (0.34, "Маленькая (34%)"),
+            (0.46, "Средняя (46%)"),
+            (0.60, "Крупная (60%)"),
+            (0.76, "Огромная (76%)"),
+        ]:
+            sa = QAction(label, size_menu, checkable=True)
+            sa.setChecked(abs(self.settings.scale - sc) < 0.04)
+            sa.triggered.connect(lambda _chk, v=sc: self._set_scale(v))
+            size_menu.addAction(sa)
+
+        # Behavior submenu
+        beh_menu = menu.addMenu("Поведение")
+        self._add_toggle(beh_menu, "Следить глазами за курсором", "track_cursor")
+        self._add_toggle(beh_menu, "Облачка с фразами", "enable_bubbles")
+        self._add_toggle(beh_menu, "Дремать при бездействии", "enable_idle_sleep")
+        self._add_toggle(beh_menu, "Звук таймера", "enable_sounds")
+        beh_menu.addSeparator()
+        act_top = QAction("Поверх всех окон", beh_menu, checkable=True)
+        act_top.setChecked(self.settings.always_on_top)
+        act_top.triggered.connect(self._toggle_always_on_top)
+        beh_menu.addAction(act_top)
+
+        act_lock = QAction("Закрепить позицию", beh_menu, checkable=True)
+        act_lock.setChecked(self.settings.lock_position)
+        act_lock.triggered.connect(lambda chk: self._set_flag("lock_position", chk))
+        beh_menu.addAction(act_lock)
+
+        act_ct = QAction("Клик-сквозь (не перехватывать мышь)", beh_menu, checkable=True)
+        act_ct.setChecked(self.settings.click_through)
+        act_ct.triggered.connect(self._toggle_click_through)
+        beh_menu.addAction(act_ct)
+
+        menu.addSeparator()
+
+        act_reset = QAction("Вернуть в угол экрана", menu)
+        act_reset.triggered.connect(lambda: self.reset_position(save=True))
+        menu.addAction(act_reset)
+
+        act_vis = QAction("Скрыть в трей" if self.isVisible() else "Показать на экране", menu)
+        act_vis.triggered.connect(self._toggle_visible)
+        menu.addAction(act_vis)
+
+        act_quit = QAction("Выход", menu)
+        act_quit.triggered.connect(self._quit_app)
+        menu.addAction(act_quit)
+
+    def _add_toggle(self, menu: QMenu, label: str, attr: str) -> None:
+        act = QAction(label, menu, checkable=True)
+        act.setChecked(bool(getattr(self.settings, attr)))
+        act.triggered.connect(lambda chk, a=attr: self._set_flag(a, chk))
+        menu.addAction(act)
+
+    def _set_flag(self, attr: str, value: bool) -> None:
+        setattr(self.settings, attr, value)
+        save_settings(self.settings)
+
+    def _set_mood(self, mood: str) -> None:
+        self.settings.forced_mood = mood
+        self.animator.set_forced_mood(mood)
+        if mood != "sleepy":
+            self._was_auto_sleeping = False
+            self.animator.set_idle_sleep(False)
+        save_settings(self.settings)
+
+    def _cancel_timer(self) -> None:
+        self._reminder_timer.stop()
+        self._say("Таймер отменён!", duration=2.5)
+
+    def _toggle_always_on_top(self, checked: bool) -> None:
+        self.settings.always_on_top = checked
+        save_settings(self.settings)
+        self._apply_window_flags()
+
+    def _toggle_click_through(self, checked: bool) -> None:
+        self.settings.click_through = checked
+        save_settings(self.settings)
+        self._apply_window_flags()
+        if checked:
+            self.tray.showMessage(
+                "Neo Patisserie",
+                "Режим «клик-сквозь» включён. Отключить можно через иконку в трее.",
+                QSystemTrayIcon.MessageIcon.Information,
+                3000,
+            )
+
+    def _toggle_visible(self) -> None:
+        if self.isVisible():
+            self.hide()
+            self.bubble.hide()
+        else:
+            self.show()
+            self._say(pick_greeting(), mood="happy", duration=3.5)
+
+    def _show_context_menu(self, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        self._populate_menu(menu)
+        menu.exec(global_pos)
+
+    def _setup_tray(self) -> None:
+        icon_path = Path(ASSETS_DIR) / "tray_icon.png"
+        icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
+        self.tray = QSystemTrayIcon(icon, self)
+        self.tray.setToolTip("Neo Patisserie — живой 2D-помощник")
+        self.tray.activated.connect(self._on_tray_activated)
+        self._tray_menu = QMenu(self)
+        self._tray_menu.aboutToShow.connect(self._rebuild_tray_menu)
+        self.tray.setContextMenu(self._tray_menu)
+        self.tray.show()
+
+    def _rebuild_tray_menu(self) -> None:
+        self._tray_menu.clear()
+        self._populate_menu(self._tray_menu)
+
+    def notify_already_running(self) -> None:
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._say("Я уже тут, на экране!", mood="happy", duration=3.0)
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self._toggle_visible()
+
+    def _quit_app(self) -> None:
+        self.settings.pos_x = self.x()
+        self.settings.pos_y = self.y()
+        save_settings(self.settings)
+        self.bubble.close()
+        self.tray.hide()
+        QApplication.quit()
