@@ -259,51 +259,52 @@ def build_all() -> None:
     halo_rgba[:, :, 3] = np.clip(full_rgba[:, :, 3].astype(np.float32) * halo_mask, 0, 255).astype(np.uint8)
     halo_bbox = save_crop(halo_rgba, (362, 42, 502, 134), LAYERS_DIR / "halo.png")
 
-    # 2. LEFT & RIGHT PIGTAILS (tight outer contour hugging dark hair outline over hood/jacket)
+    # 2. LEFT & RIGHT PIGTAILS (following exact empty grey gap between pigtail inner curl and earcup/hood)
     left_pt_poly = [
-        (235, 108), (355, 108), (354, 128), (350, 146), (347, 166),
-        (349, 184), (342, 204), (342, 224), (346, 245), (344, 258),
-        (336, 272), (331, 286), (324, 302), (318, 318), (312, 336),
-        (306, 352), (299, 366), (235, 366),
+        (235, 108), (355, 108), (354, 128), (350, 146), (348, 172),
+        (347, 190), (345, 206), (346, 222), (351, 238), (357, 250),
+        (357, 263), (344, 274), (338, 285), (332, 298), (327, 312),
+        (322, 330), (313, 350), (304, 366), (235, 366),
     ]
     right_pt_poly = [
-        (629, 108), (509, 108), (510, 128), (514, 146), (517, 166),
-        (515, 184), (522, 204), (522, 224), (518, 245), (520, 258),
-        (528, 272), (533, 286), (540, 302), (546, 318), (552, 336),
-        (558, 352), (565, 366), (629, 366),
+        (629, 108), (509, 108), (510, 128), (514, 146), (516, 172),
+        (517, 190), (519, 206), (518, 222), (513, 238), (507, 250),
+        (507, 263), (520, 274), (526, 285), (532, 298), (537, 312),
+        (542, 330), (551, 350), (560, 366), (629, 366),
     ]
     m_pt_l = poly_mask(h, w, left_pt_poly, feather=0.9)
     m_pt_r = poly_mask(h, w, right_pt_poly, feather=0.9)
 
     pt_l_rgba = full_rgba.copy()
     pt_l_rgba[:, :, 3] = np.clip(full_rgba[:, :, 3].astype(np.float32) * m_pt_l, 0, 255).astype(np.uint8)
-    pt_l_bbox = save_crop(pt_l_rgba, (240, 110, 360, 365), LAYERS_DIR / "pigtail_left.png")
+    pt_l_bbox = save_crop(pt_l_rgba, (240, 110, 362, 365), LAYERS_DIR / "pigtail_left.png")
 
     pt_r_rgba = full_rgba.copy()
     pt_r_rgba[:, :, 3] = np.clip(full_rgba[:, :, 3].astype(np.float32) * m_pt_r, 0, 255).astype(np.uint8)
-    pt_r_bbox = save_crop(pt_r_rgba, (504, 110, 624, 365), LAYERS_DIR / "pigtail_right.png")
+    pt_r_bbox = save_crop(pt_r_rgba, (502, 110, 624, 365), LAYERS_DIR / "pigtail_right.png")
 
     # 3. HEAD BASE (Head, bangs, headphones, scrunchies, tight front hair locks)
-    # Tight polygon tracing 1.5px OUTSIDE the measured dark jawline (chin tip y=275 at x=432)
+    # Earcup boundary stops cleanly inside the empty grey gap so zero pigtail strand stays on head_base
     head_poly = [
-        (338, 104), (526, 104), (526, 240), (506, 245),
+        (338, 104), (526, 104), (526, 172), (517, 190), (519, 206), (518, 222),
+        (513, 238), (506, 245),
         (497, 246), (496, 270), (491, 284), (482, 284), (478, 270), (476, 244),
         (469, 255), (459, 264), (449, 270), (439, 275), (432, 277), (425, 275),
         (415, 270), (405, 264), (395, 255), (388, 244),
         (386, 270), (382, 284), (373, 284), (368, 270), (367, 246),
-        (358, 245), (338, 240),
+        (358, 245), (351, 238), (346, 222), (345, 206), (347, 190), (338, 172),
     ]
     m_head = poly_mask(h, w, head_poly, feather=0.7)
     m_head = m_head * (1.0 - np.clip(halo_mask * 1.15, 0.0, 1.0))
     pt_cut_l = poly_mask(
         h, w,
-        [(235, 104), (344, 104), (340, 130), (338, 152), (343, 174), (346, 200), (345, 290), (235, 290)],
-        feather=0.9,
+        [(235, 104), (344, 104), (340, 130), (338, 152), (347, 174), (346, 192), (344, 208), (345, 224), (350, 240), (357, 255), (357, 290), (235, 290)],
+        feather=0.8,
     )
     pt_cut_r = poly_mask(
         h, w,
-        [(629, 104), (520, 104), (524, 130), (526, 152), (521, 174), (518, 200), (519, 290), (629, 290)],
-        feather=0.9,
+        [(629, 104), (520, 104), (524, 130), (526, 152), (517, 174), (518, 192), (520, 208), (519, 224), (514, 240), (507, 255), (507, 290), (629, 290)],
+        feather=0.8,
     )
     m_head = m_head * (1.0 - pt_cut_l) * (1.0 - pt_cut_r)
 
@@ -405,13 +406,14 @@ def build_all() -> None:
     # Zero out any stray collar-gap pixels above y=268 between hood & chin (x=385..415 and 449..479)
     body_cut_top[246:269, 385:416] = 0.0
     body_cut_top[246:269, 448:479] = 0.0
-    pt_alpha_sum = np.clip((pt_l_rgba[:, :, 3] + pt_r_rgba[:, :, 3]).astype(np.float32) / 255.0, 0.0, 1.0)
-    body_alpha = full_rgba[:, :, 3].astype(np.float32) * body_cut_top * (1.0 - head_cut_body) * (1.0 - pt_alpha_sum)
+    # Subtract geometric pigtail masks without dilating into the cream hood edge
+    pt_geo_cut = ((m_pt_l > 0.08) | (m_pt_r > 0.08)).astype(np.float32)
+    body_alpha = full_rgba[:, :, 3].astype(np.float32) * body_cut_top * (1.0 - head_cut_body) * (1.0 - pt_geo_cut)
     body_rgba[:, :, 3] = np.clip(body_alpha, 0, 255).astype(np.uint8)
 
-    # Extend full neck column (x=415..449) cleanly behind the chin up through y=280 so zero seam remains
+    # Extend full neck column including 1px dark neck outlines (x=413..451) behind the chin
     for y in range(260, 281):
-        body_rgba[y, 415:449] = full_rgba[281, 415:449]
+        body_rgba[y, 413:451] = full_rgba[281, 413:451]
 
     # Reconstruct ONLY the tiny parts strictly INSIDE the hoodie/collar covered by front hair locks or pigtail grazing
     body_bgr = cv2.cvtColor(body_rgba[:, :, :3], cv2.COLOR_RGB2BGR)

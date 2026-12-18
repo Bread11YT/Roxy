@@ -172,24 +172,23 @@ class CharacterRigRenderer:
         # 1. Body layer
         self._draw_layer(painter, "body")
 
-        # 2. Pigtails (behind head_base so orange scrunchies hide the pivots seamlessly!)
+        # 2. Head + Pigtails share the head_pivot transform so scrunchies and pigtails never separate
+        painter.save()
+        painter.translate(self.head_pivot.x() + state.head_dx, self.head_pivot.y() + state.head_dy)
+        painter.rotate(state.head_tilt_deg)
+        painter.translate(-self.head_pivot)
+
+        # Pigtails drawn behind head_base inside head space so orange scrunchies hide pivots seamlessly
         for name, pivot, deg in (
             ("pigtail_left", self.pt_l_pivot, state.pigtail_left_deg),
             ("pigtail_right", self.pt_r_pivot, state.pigtail_right_deg),
         ):
             painter.save()
-            # Pigtail pivots follow subtle head motion
-            painter.translate(pivot.x() + state.head_dx * 0.7, pivot.y() + state.head_dy * 0.7)
-            painter.rotate(deg + state.head_tilt_deg * 0.65)
+            painter.translate(pivot)
+            painter.rotate(deg)
             painter.translate(-pivot)
             self._draw_layer(painter, name)
             painter.restore()
-
-        # 3. Head group (head_base, eyes, blush, bangs, mouth, floating halo)
-        painter.save()
-        painter.translate(self.head_pivot.x() + state.head_dx, self.head_pivot.y() + state.head_dy)
-        painter.rotate(state.head_tilt_deg)
-        painter.translate(-self.head_pivot)
 
         self._draw_layer(painter, "head_base")
 
