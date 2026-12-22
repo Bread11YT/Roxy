@@ -160,12 +160,14 @@ class CharacterRigRenderer:
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.scale(scale, scale)
 
-        # Global body transform (anchored at sneakers so breathing & drag tilt feel grounded)
+        # Global body transform (anchored at sneakers so breathing, hops & drag tilt feel grounded)
         painter.save()
-        painter.translate(self.feet_anchor)
+        jump_dy = -state.body_jump * 46.0
+        sway_dx = state.body_sway_x * 8.0
+        painter.translate(self.feet_anchor.x() + sway_dx, self.feet_anchor.y() + jump_dy)
         painter.rotate(state.body_tilt_deg)
-        breath_sy = 1.0 + state.breath * 0.011
-        breath_sx = 1.0 - state.breath * 0.003
+        breath_sy = (1.0 + state.breath * 0.011) * state.body_squash_y
+        breath_sx = (1.0 - state.breath * 0.003) / math.sqrt(max(0.75, state.body_squash_y))
         painter.scale(breath_sx, breath_sy)
         painter.translate(-self.feet_anchor)
 

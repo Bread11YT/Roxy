@@ -238,8 +238,60 @@ def main() -> None:
     iris_r_names = {"Amber.001", "Pupil.001", "Reflex.005", "Reflex.006", "Reflex.007", "Reflex.008", "Reflex.009"}
     mouth_open_names = {"Open smile", "Tongue", "Teeth", "Lip"}
 
+    arm_left_names = {
+        "Balloon sleeve",
+        "Luminous tape",
+        "Patch",
+        "Trim",
+        "Label",
+        "Wheat.008",
+        "Wheat.009",
+        "Seed.004",
+        "Knit cuff",
+        *(f"Rib.{i:03d}" for i in range(25, 45)),
+        "Signal",
+        "Sleeve print • base",
+        "N", "E", "O", "P", "A", "T", "I", "S", "S.001", "E.001", "R", "I.001", "E.002",
+        "Thumb base",
+        "Glove",
+        *(f"Digit.{i:03d}" for i in range(5, 10)),
+        *(f"Tip.{i:03d}" for i in range(5, 10)),
+        *(f"Half glove.{i:03d}" for i in range(5, 10)),
+        "Glove tag",
+    }
+    arm_right_names = {
+        "Balloon sleeve.001",
+        "Luminous tape.001",
+        "Patch.001",
+        "Trim.001",
+        "Label.001",
+        "Wheat.010",
+        "Wheat.011",
+        "Seed.005",
+        "Knit cuff.001",
+        *(f"Rib.{i:03d}" for i in range(70, 90)),
+        "Signal.001",
+        "Peace • glove",
+        "Glove • heel",
+        "Digit", *(f"Digit.{i:03d}" for i in range(1, 5)),
+        "Tip", *(f"Tip.{i:03d}" for i in range(1, 5)),
+        "Half glove", *(f"Half glove.{i:03d}" for i in range(1, 5)),
+        "Glove seam",
+        "Glove seam.001",
+    }
+    toast_bag_prefixes = ("D ring", "Link", "Lunchbox", "Crust", "Toast", "Screen", "Pixel", "Crumb")
+    baguette_names = {
+        "Scabbard", "Rim", "Rim.001", "Rim.002", "Clasp",
+        "Pretzel.001", "Charging strip", "Baguette",
+        "Score", "Score.001", "Score.002",
+    }
+
     groups: dict[str, list[bpy.types.Object]] = {
         "body": [],
+        "arm_left": [],
+        "arm_right": [],
+        "toast_bag": [],
+        "baguette": [],
         "head": [],
         "pigtail_left": [],
         "pigtail_right": [],
@@ -268,6 +320,14 @@ def main() -> None:
                 continue
             if coll.name.startswith("04"):
                 groups["halo"].append(o)
+            elif o.name in arm_left_names:
+                groups["arm_left"].append(o)
+            elif o.name in arm_right_names:
+                groups["arm_right"].append(o)
+            elif coll.name.startswith("08") and o.name.startswith(toast_bag_prefixes):
+                groups["toast_bag"].append(o)
+            elif coll.name.startswith("08") and o.name in baguette_names:
+                groups["baguette"].append(o)
             elif coll.name.startswith(("05", "06", "07", "08")) or o.name in neck_hp_names:
                 groups["body"].append(o)
             elif o.name in pigtail_l_names:
@@ -334,6 +394,10 @@ def main() -> None:
     bpy.context.scene.collection.children.link(rig_coll)
 
     root_body = _create_pivot("part_body", Vector((0.0, 0.0, 0.0)), None, rig_coll)
+    p_arm_l = _create_pivot("part_arm_left", Vector((-0.48, 0.0, 4.58)), root_body, rig_coll)
+    p_arm_r = _create_pivot("part_arm_right", Vector((0.48, 0.0, 4.58)), root_body, rig_coll)
+    p_toast = _create_pivot("part_toast_bag", Vector((-0.55, -0.53, 3.60)), root_body, rig_coll)
+    p_bag = _create_pivot("part_baguette", Vector((0.52, -0.42, 3.40)), root_body, rig_coll)
     p_head = _create_pivot("part_head", Vector((0.0, -0.05, 5.02)), root_body, rig_coll)
     p_pt_l = _create_pivot("part_pigtail_left", Vector((-0.42, 0.0, 5.71)), p_head, rig_coll)
     p_pt_r = _create_pivot("part_pigtail_right", Vector((0.42, 0.0, 5.71)), p_head, rig_coll)
@@ -349,6 +413,10 @@ def main() -> None:
 
     pivot_map = {
         "body": root_body,
+        "arm_left": p_arm_l,
+        "arm_right": p_arm_r,
+        "toast_bag": p_toast,
+        "baguette": p_bag,
         "head": p_head,
         "pigtail_left": p_pt_l,
         "pigtail_right": p_pt_r,

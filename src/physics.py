@@ -50,6 +50,16 @@ class RigState:
     head_dx: float = 0.0
     head_dy: float = 0.0
     body_tilt_deg: float = 0.0
+    body_sway_x: float = 0.0
+    body_jump: float = 0.0
+    body_squash_y: float = 1.0
+    body_yaw_offset_deg: float = 0.0
+    arm_left_deg: float = 0.0
+    arm_left_fwd_deg: float = 0.0
+    arm_right_deg: float = 0.0
+    arm_right_fwd_deg: float = 0.0
+    toast_swing_deg: float = 0.0
+    baguette_swing_deg: float = 0.0
     pigtail_left_deg: float = 0.0
     pigtail_right_deg: float = 0.0
     look_x: float = 0.0  # -1..1
@@ -58,6 +68,7 @@ class RigState:
     mood: str = "neutral"  # neutral | happy | wink | sleepy | surprised
     mouth: str = "neutral"  # neutral | happy | cat | sleepy | surprised
     blush_alpha: float = 0.0
+    active_action: str | None = None
     particles: list[Particle] = field(default_factory=list)
 
 
@@ -71,6 +82,8 @@ class CompanionAnimator:
         self.pigtail_l = Spring1D(stiffness=115.0, damping=6.2)
         self.pigtail_r = Spring1D(stiffness=115.0, damping=6.2)
         self.body_spring = Spring1D(stiffness=160.0, damping=11.0)
+        self.toast_spring = Spring1D(stiffness=135.0, damping=5.8)
+        self.baguette_spring = Spring1D(stiffness=145.0, damping=6.5)
 
         self._target_look_x: float = 0.0
         self._target_look_y: float = 0.0
@@ -89,6 +102,13 @@ class CompanionAnimator:
 
         self._speaking_until: float = 0.0
         self._blush_target: float = 0.0
+
+        self._action_name: str | None = None
+        self._action_start: float = 0.0
+        self._action_until: float = 0.0
+        self._loop_action: str | None = None
+        self._next_idle_action_t: float = 14.0
+        self._next_dance_note_t: float = 0.0
 
         self._is_dragging: bool = False
         self._is_sleepy_idle: bool = False
@@ -114,6 +134,45 @@ class CompanionAnimator:
     def trigger_speaking(self, duration: float = 2.2) -> None:
         self._speaking_until = max(self._speaking_until, self.time_sec + duration)
 
+    def trigger_action(self, action: str, duration: float | None = None) -> None:
+        """Start a one-shot expressive body/limb animation."""
+        default_durations = {
+            "wave": 2.1,
+            "jump": 0.82,
+            "twirl": 1.25,
+            "dance": 4.6,
+            "nod": 2.5,
+            "peek": 2.2,
+        }
+        dur = duration if duration is not None else default_durations.get(action, 2.0)
+        self._action_name = action
+        self._action_start = self.time_sec
+        self._action_until = self.time_sec + dur
+        self._next_idle_action_t = self.time_sec + random.uniform(14.0, 24.0)
+        if action == "jump":
+            self.pigtail_l.velocity += -38.0
+            self.pigtail_r.velocity += 38.0
+            self.toast_spring.velocity += -45.0
+        elif action == "twirl":
+            self.pigtail_l.velocity += -55.0
+            self.pigtail_r.velocity += 55.0
+            self.toast_spring.velocity += 60.0
+            self.baguette_spring.velocity += -45.0
+
+    def set_loop_action(self, action: str | None) -> None:
+        """Enable or disable a continuous loop action such as 'dance'."""
+        self._loop_action = action
+        if action is not None:
+            self._action_name = None
+            self._next_dance_note_t = self.time_sec + 0.25
+
+    def kick_accessory(self, zone: str) -> None:
+        """Add lively spring impulse when clicking toast bag or baguette."""
+        if zone == "toast":
+            self.toast_spring.velocity += random.choice((-95.0, 95.0))
+        elif zone == "baguette":
+            self.baguette_spring.velocity += random.choice((-80.0, 80.0))
+
     def set_gaze_target(self, nx: float, ny: float) -> None:
         self._target_look_x = max(-1.0, min(1.0, nx))
         self._target_look_y = max(-1.0, min(1.0, ny))
@@ -126,6 +185,8 @@ class CompanionAnimator:
         self.pigtail_l.velocity += -imp_x * 0.55 - imp_y * 0.20
         self.pigtail_r.velocity += -imp_x * 0.55 + imp_y * 0.20
         self.body_spring.velocity += imp_x * 0.16
+        self.toast_spring.velocity += -imp_x * 0.32
+        self.baguette_spring.velocity += -imp_x * 0.24
 
     def spawn_burst(self, kind: str, cx: float, cy: float, count: int = 5) -> None:
         for _ in range(count):
@@ -202,25 +263,155 @@ class CompanionAnimator:
         else:
             self.state.blink = 0.0
 
-        # Head follows gaze softly + breathing counter-bob
-        target_head_tilt = self.state.look_x * 2.4 + math.sin(t * 0.9) * 0.65
+        # Resolve current body/limb action (one-shot takes priority over loop)
+        active_action: str | None = None
+        action_u = 0.0
+        if self._action_name is not None and t < self._action_until:
+            active_action = self._action_name
+            span = max(0.05, self._action_until - self._action_start)
+            action_u = max(0.0, min(1.0, (t - self._action_start) / span))
+        else:
+            self._action_name = None
+            if self._loop_action is not None and not self._is_sleepy_idle and not self._is_dragging:
+                active_action = self._loop_action
+                action_u = (t * 0.5) % 1.0
+            elif (
+                mood == "neutral"
+                and self._forced_mood == "auto"
+                and not self._is_dragging
+                and not self._is_sleepy_idle
+                and t >= self._next_idle_action_t
+            ):
+                pick = random.choice(["peek", "nod", "wave"])
+                self.trigger_action(pick)
+                active_action = self._action_name
+                action_u = 0.0
+        self.state.active_action = active_action
+
+        # Base idle motion: subtle weight-shift sway & natural breathing arms
+        idle_sway = 0.0 if mood == "sleepy" else math.sin(t * 0.9) * 0.35
+        body_jump = 0.0
+        body_squash_y = 1.0
+        body_yaw_off = 0.0 if mood == "sleepy" else math.sin(t * 0.62) * 2.4
+        extra_tilt = 0.0
+        extra_head_tilt = 0.0
+        extra_head_dy = 0.0
+
+        if mood == "sleepy":
+            arm_l = -1.5
+            arm_l_fwd = -1.5
+            arm_r = -3.0 + math.sin(t * 1.15) * 0.8
+            arm_r_fwd = -2.0
+        else:
+            arm_l = 1.2 + math.sin(t * 1.65) * 1.6
+            arm_l_fwd = math.sin(t * 1.05) * 2.2
+            arm_r = 1.5 + math.sin(t * 1.65 + 0.8) * 2.0
+            arm_r_fwd = math.sin(t * 1.15 + 0.4) * 2.8
+
+        pt_dance_impulse = 0.0
+        toast_target = -idle_sway * 2.2
+        bag_target = -idle_sway * 1.6
+
+        if active_action == "wave":
+            env = math.sin(action_u * math.pi) ** 0.55
+            wave_osc = math.sin(action_u * math.pi * 6.0)
+            arm_r = env * (14.0 + 13.0 * wave_osc)
+            arm_r_fwd = env * (12.0 + 6.0 * wave_osc)
+            arm_l = 4.5 * env
+            extra_head_tilt = 7.5 * env
+            body_yaw_off += -6.5 * env
+        elif active_action == "jump":
+            if action_u < 0.14:
+                p = action_u / 0.14
+                body_squash_y = 1.0 - 0.075 * math.sin(p * math.pi)
+            elif action_u < 0.84:
+                air = (action_u - 0.14) / 0.70
+                body_jump = math.sin(air * math.pi) ** 0.85
+                body_squash_y = 1.0 + 0.045 * body_jump
+                arm_l = 15.0 * body_jump
+                arm_r = 15.0 * body_jump
+                arm_l_fwd = 8.0 * body_jump
+                arm_r_fwd = 8.0 * body_jump
+            else:
+                land = (action_u - 0.84) / 0.16
+                body_squash_y = 1.0 - 0.07 * math.sin(land * math.pi)
+        elif active_action == "twirl":
+            ease = action_u * action_u * (3.0 - 2.0 * action_u)
+            env = math.sin(action_u * math.pi)
+            body_yaw_off += 360.0 * ease
+            body_jump = 0.36 * env
+            body_squash_y = 1.0 + 0.025 * env
+            arm_l = 13.0 * env
+            arm_r = 13.0 * env
+            toast_target += 14.0 * env
+            bag_target += -10.0 * env
+        elif active_action == "dance":
+            beat = t * 7.6
+            env = 1.0 if self._loop_action == "dance" else math.sin(action_u * math.pi) ** 0.35
+            hop = abs(math.sin(beat))
+            sway = math.sin(beat * 0.5)
+            body_jump = 0.28 * hop * env
+            body_squash_y = 1.0 - 0.03 * (1.0 - hop) * env
+            idle_sway += sway * 0.9 * env
+            extra_tilt += sway * 4.2 * env
+            body_yaw_off += sway * 13.0 * env
+            arm_l = env * (7.5 + 11.0 * math.sin(beat))
+            arm_l_fwd = env * (12.0 * sway)
+            arm_r = env * (7.5 - 11.0 * math.sin(beat))
+            arm_r_fwd = env * (-12.0 * sway)
+            extra_head_tilt = sway * 8.0 * env
+            extra_head_dy = -hop * 2.4 * env
+            pt_dance_impulse = sway * 3.5 * env
+            toast_target += sway * 9.5 * env
+            bag_target += -sway * 7.0 * env
+            if t >= self._next_dance_note_t:
+                self._next_dance_note_t = t + random.uniform(0.55, 0.95)
+                self.spawn_burst(random.choice(("note", "sparkle")), 432.0 + sway * 90.0, 145.0, count=1)
+        elif active_action == "nod":
+            env = math.sin(action_u * math.pi) ** 0.45
+            beat = t * 6.8
+            extra_head_dy = math.sin(beat) * 3.2 * env
+            extra_head_tilt = math.sin(beat * 0.5) * 4.5 * env
+            arm_r = env * (4.0 + 5.5 * math.sin(beat))
+            arm_r_fwd = env * 6.0
+        elif active_action == "peek":
+            env = math.sin(action_u * math.pi) ** 0.6
+            extra_head_tilt = 12.5 * env
+            body_yaw_off += 8.0 * env
+
+        if self._is_dragging:
+            arm_l += 10.0 + math.sin(t * 9.0) * 5.0
+            arm_r += 10.0 - math.sin(t * 9.0) * 5.0
+
+        # Head follows gaze softly + breathing counter-bob + action motion
+        target_head_tilt = self.state.look_x * 2.4 + math.sin(t * 0.9) * 0.65 + extra_head_tilt
         if mood == "happy":
             target_head_tilt += math.sin(t * 6.5) * 1.4
         elif mood == "sleepy":
             target_head_tilt = 2.6 + math.sin(t * 0.8) * 1.1
         self.state.head_tilt_deg += (target_head_tilt - self.state.head_tilt_deg) * (1.0 - math.exp(-7.5 * dt))
         self.state.head_dx = self.state.look_x * 3.0
-        self.state.head_dy = self.state.look_y * 1.8 - self.state.breath * 1.4
+        self.state.head_dy = self.state.look_y * 1.8 - self.state.breath * 1.4 + extra_head_dy
 
         # Pigtail breeze + drag spring physics
-        breeze_l = math.sin(t * 1.45) * 1.8 + math.sin(t * 2.9) * 0.5 - self.state.head_tilt_deg * 0.35
-        breeze_r = math.sin(t * 1.45 + 0.55) * 1.8 + math.sin(t * 2.9 + 0.4) * 0.5 - self.state.head_tilt_deg * 0.35
+        breeze_l = math.sin(t * 1.45) * 1.8 + math.sin(t * 2.9) * 0.5 - self.state.head_tilt_deg * 0.35 + pt_dance_impulse
+        breeze_r = math.sin(t * 1.45 + 0.55) * 1.8 + math.sin(t * 2.9 + 0.4) * 0.5 - self.state.head_tilt_deg * 0.35 - pt_dance_impulse
         if self._is_dragging:
             breeze_l *= 0.4
             breeze_r *= 0.4
         self.state.pigtail_left_deg = max(-18.0, min(18.0, self.pigtail_l.step(dt, breeze_l)))
         self.state.pigtail_right_deg = max(-18.0, min(18.0, self.pigtail_r.step(dt, breeze_r)))
-        self.state.body_tilt_deg = max(-10.0, min(10.0, self.body_spring.step(dt, 0.0)))
+        self.state.body_tilt_deg = max(-12.0, min(12.0, self.body_spring.step(dt, extra_tilt)))
+        self.state.body_sway_x = idle_sway
+        self.state.body_jump = body_jump
+        self.state.body_squash_y = body_squash_y
+        self.state.body_yaw_offset_deg = body_yaw_off
+        self.state.arm_left_deg = arm_l
+        self.state.arm_left_fwd_deg = arm_l_fwd
+        self.state.arm_right_deg = arm_r
+        self.state.arm_right_fwd_deg = arm_r_fwd
+        self.state.toast_swing_deg = max(-22.0, min(22.0, self.toast_spring.step(dt, toast_target)))
+        self.state.baguette_swing_deg = max(-18.0, min(18.0, self.baguette_spring.step(dt, bag_target)))
 
         # Blush smoothly fades in/out
         blush_goal = 1.0 if mood == "happy" else (0.55 if mood == "wink" else self._blush_target)

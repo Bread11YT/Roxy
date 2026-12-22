@@ -127,7 +127,29 @@ class CompanionWindow(QWidget):
 
         self.show()
         if self.settings.enable_bubbles:
-            QTimer.singleShot(650, lambda: self._say(pick_greeting(), mood="happy", duration=4.5))
+            QTimer.singleShot(650, self._greet_with_wave)
+
+    def _greet_with_wave(self) -> None:
+        self.animator.trigger_action("wave", duration=2.3)
+        self._say(pick_greeting(), mood="happy", duration=4.5)
+
+    def _play_action(self, action: str) -> None:
+        self.animator.set_loop_action(None)
+        self.animator.trigger_action(action)
+        if action in ("wave", "jump", "twirl", "dance"):
+            hpt = self._head_anchor_canvas()
+            self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 65.0, count=6)
+            self.animator.trigger_mood("happy", duration=2.2, blush=True)
+        elif action == "nod":
+            hpt = self._head_anchor_canvas()
+            self.animator.spawn_burst("note", hpt.x(), hpt.y() + 60.0, count=4)
+
+    def _toggle_dance_loop(self, checked: bool) -> None:
+        self.animator.set_loop_action("dance" if checked else None)
+        if checked:
+            self._say("Включаем танцевальный режим Neo Patisserie!", mood="happy", duration=3.2, blush=True)
+        else:
+            self._say("Переходим в спокойный режим~", duration=2.4)
 
     def _create_renderer(self, mode: str) -> tuple[CharacterRigRenderer | Character3DRenderer, bool]:
         if mode == "3d" and MODEL_3D_PATH.exists():
@@ -380,6 +402,7 @@ class CompanionWindow(QWidget):
                 hpt = self._head_anchor_canvas()
                 self.animator.spawn_burst("heart", hpt.x(), hpt.y() + 70.0, count=5)
                 self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 50.0, count=4)
+                self.animator.trigger_action("nod", duration=1.8)
                 self._say(pick_zone_line("head"), mood="happy", duration=3.4, blush=True)
         else:
             self._last_head_hover_x = None
@@ -424,15 +447,20 @@ class CompanionWindow(QWidget):
             zone = self.renderer.hit_zone(canvas_pt)
             if zone == "head":
                 self.animator.spawn_burst("heart", canvas_pt.x(), canvas_pt.y(), count=5)
+                self.animator.trigger_action("jump", duration=0.82)
                 self._say(pick_zone_line("head"), mood="happy", duration=3.5, blush=True)
             elif zone == "headphones":
                 self.animator.spawn_burst("note", canvas_pt.x(), canvas_pt.y(), count=4)
+                self.animator.trigger_action("nod", duration=2.6)
                 self._say(pick_zone_line("headphones"), mood="wink", duration=3.8, blush=True)
             elif zone in ("toast", "baguette"):
                 self.animator.spawn_burst("sparkle", canvas_pt.x(), canvas_pt.y(), count=5)
+                self.animator.kick_accessory(zone)
+                self.animator.trigger_action("peek", duration=1.9)
                 self._say(pick_zone_line(zone), mood="wink", duration=3.8)
             else:
                 self.animator.spawn_burst("sparkle", canvas_pt.x(), canvas_pt.y(), count=4)
+                self.animator.trigger_action("wave", duration=2.1)
                 self._say(pick_zone_line("body"), mood="happy", duration=4.0)
 
     def mouseDoubleClickEvent(self, event) -> None:
@@ -440,6 +468,7 @@ class CompanionWindow(QWidget):
             hpt = self._head_anchor_canvas()
             self.animator.spawn_burst("heart", hpt.x(), hpt.y() + 80.0, count=6)
             self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 50.0, count=6)
+            self.animator.trigger_action("twirl", duration=1.25)
             self._say(pick_greeting(), mood="happy", duration=4.2, blush=True)
 
     def wheelEvent(self, event) -> None:
@@ -481,6 +510,7 @@ class CompanionWindow(QWidget):
         hpt = self._head_anchor_canvas()
         self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 55.0, count=8)
         self.animator.spawn_burst("heart", hpt.x(), hpt.y() + 80.0, count=5)
+        self.animator.trigger_action("jump", duration=0.85)
         self._say(f"Дзынь! {self._reminder_label}", mood="happy", duration=7.0, blush=True)
 
     def _open_custom_timer(self) -> None:
@@ -529,6 +559,25 @@ class CompanionWindow(QWidget):
             cam_menu.addAction(act_spin)
 
         menu.addSeparator()
+
+        # Animations submenu
+        anim_menu = menu.addMenu("Анимации")
+        for akey, alabel in [
+            ("wave", "Помахать рукой"),
+            ("jump", "Подпрыгнуть"),
+            ("twirl", "Покружиться 360°"),
+            ("dance", "Станцевать"),
+            ("nod", "Кивать под музыку"),
+            ("peek", "Любопытный наклон"),
+        ]:
+            a_act = QAction(alabel, anim_menu)
+            a_act.triggered.connect(lambda _chk, k=akey: self._play_action(k))
+            anim_menu.addAction(a_act)
+        anim_menu.addSeparator()
+        act_dance_loop = QAction("Постоянный танец", anim_menu, checkable=True)
+        act_dance_loop.setChecked(self.animator._loop_action == "dance")
+        act_dance_loop.triggered.connect(self._toggle_dance_loop)
+        anim_menu.addAction(act_dance_loop)
 
         # Mood submenu
         mood_menu = menu.addMenu("Настроение")

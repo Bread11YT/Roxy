@@ -53,6 +53,28 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(st3.mood, "sleepy")
         self.assertEqual(st3.mouth, "sleepy")
 
+        # Action animations (wave, jump, twirl, dance)
+        anim.set_idle_sleep(False)
+        anim.trigger_action("wave", duration=1.5)
+        st_wave = anim.step(0.35)
+        self.assertEqual(st_wave.active_action, "wave")
+        self.assertGreater(abs(st_wave.arm_right_deg), 1.0)
+
+        anim.trigger_action("jump", duration=0.8)
+        for _ in range(18):
+            st_jump = anim.step(1 / 60)
+        self.assertGreater(st_jump.body_jump, 0.3)
+
+        anim.trigger_action("twirl", duration=1.0)
+        for _ in range(30):
+            st_twirl = anim.step(1 / 60)
+        self.assertGreater(st_twirl.body_yaw_offset_deg, 100.0)
+
+        anim.set_loop_action("dance")
+        st_dance = anim.step(0.25)
+        self.assertEqual(st_dance.active_action, "dance")
+        anim.set_loop_action(None)
+
     def test_rig_renderer_and_visual_sheet(self) -> None:
         renderer = CharacterRigRenderer()
         self.assertEqual(renderer.hit_zone(QPointF(432, 180)), "head")

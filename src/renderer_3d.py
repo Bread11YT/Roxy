@@ -252,7 +252,7 @@ class Character3DRenderer:
 
     def __init__(self, model_path: Path = MODEL_3D_PATH) -> None:
         self.model_path = model_path
-        self.feet_anchor = QPointF(self.canvas_w * 0.5, self.canvas_h * 0.945)
+        self.feet_anchor = QPointF(self.canvas_w * 0.5, self.canvas_h * 0.932)
 
         self._materials: list[_MaterialData] = []
         self._nodes: list[_NodeData] = []
@@ -532,10 +532,24 @@ class Character3DRenderer:
         mood = state.mood
 
         if name == "part_body":
+            mat.translate(state.body_sway_x * 0.08, state.body_jump * 0.34, 0.0)
             mat.rotate(-state.body_tilt_deg, 0.0, 0.0, 1.0)
-            sy = 1.0 + state.breath * 0.011
-            sxz = 1.0 - state.breath * 0.003
+            sy = (1.0 + state.breath * 0.011) * state.body_squash_y
+            sxz = (1.0 - state.breath * 0.003) / math.sqrt(max(0.75, state.body_squash_y))
             mat.scale(sxz, sy, sxz)
+        elif name == "part_arm_left":
+            # Hanging left arm: negative Z-rotation lifts arm outward (-X)
+            mat.rotate(-state.arm_left_deg, 0.0, 0.0, 1.0)
+            mat.rotate(state.arm_left_fwd_deg, 1.0, 0.0, 0.0)
+        elif name == "part_arm_right":
+            # Peace-sign arm: positive Z-rotation raises/waves arm (+X/+Y)
+            mat.rotate(state.arm_right_deg, 0.0, 0.0, 1.0)
+            mat.rotate(state.arm_right_fwd_deg, 1.0, 0.0, 0.0)
+        elif name == "part_toast_bag":
+            mat.rotate(state.toast_swing_deg, 0.0, 0.0, 1.0)
+            mat.rotate(state.toast_swing_deg * 0.35, 1.0, 0.0, 0.0)
+        elif name == "part_baguette":
+            mat.rotate(state.baguette_swing_deg, 0.0, 0.0, 1.0)
         elif name == "part_head":
             mat.translate(state.head_dx * 0.003, -state.head_dy * 0.003, 0.0)
             mat.rotate(state.look_x * 11.5, 0.0, 1.0, 0.0)
@@ -651,9 +665,9 @@ class Character3DRenderer:
             ub = self._u_blur
             uc = self._u_comp
 
-            # Camera framing matching Roxy_Full.png proportions
-            cam_pos = QVector3D(0.0, 3.04, 17.5)
-            target = QVector3D(0.0, 3.00, 0.0)
+            # Camera framing with headroom for jump/halo bloom
+            cam_pos = QVector3D(0.0, 3.26, 18.8)
+            target = QVector3D(0.0, 3.22, 0.0)
             proj = QMatrix4x4()
             proj.perspective(22.5, w / float(h), 0.5, 60.0)
             view = QMatrix4x4()
@@ -663,7 +677,7 @@ class Character3DRenderer:
             self._last_render_size = (w, h)
 
             root_mat = QMatrix4x4()
-            root_mat.rotate(yaw_deg, 0.0, 1.0, 0.0)
+            root_mat.rotate(yaw_deg + state.body_yaw_offset_deg, 0.0, 1.0, 0.0)
 
             # 1. Render main MSAA 3D scene
             self._fbo_msaa.bind()
