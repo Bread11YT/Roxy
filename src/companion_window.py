@@ -11,7 +11,7 @@ from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QGuiApplication, QIcon, QPainter
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
-from .config import ASSETS_DIR, CompanionSettings, load_settings, save_settings
+from .config import ASSETS_DIR, MODEL_3D_PATH, CompanionSettings, load_settings, save_settings
 from .personality import (
     DRAG_LAND_LINES,
     DRAG_START_LINES,
@@ -21,6 +21,7 @@ from .personality import (
     pick_zone_line,
 )
 from .physics import CompanionAnimator
+from .renderer_3d import Character3DRenderer
 from .rig_renderer import CharacterRigRenderer
 from .widgets import CustomTimerDialog, QuickNotesDialog, SpeechBubble
 
@@ -52,12 +53,16 @@ QMenu::separator {
 
 
 class CompanionWindow(QWidget):
-    """Frameless transparent desktop assistant powered by 60 FPS layered 2D rig."""
+    """Frameless transparent desktop assistant powered by 2D rig or 3D OpenGL model."""
 
-    def __init__(self) -> None:
+    def __init__(self, character_mode: str | None = None) -> None:
         super().__init__(None)
         self.settings: CompanionSettings = load_settings()
-        self.renderer = CharacterRigRenderer()
+        if character_mode in ("2d", "3d"):
+            self.settings.character_mode = character_mode
+            save_settings(self.settings)
+
+        self.renderer, self._is_3d = self._create_renderer(self.settings.character_mode)
         self.animator = CompanionAnimator()
         self.animator.set_forced_mood(self.settings.forced_mood)
 
@@ -88,6 +93,13 @@ class CompanionWindow(QWidget):
         self._last_drag_global = QPoint()
         self._last_drag_time = time.monotonic()
 
+        # 3D orbit-drag state
+        self._orbiting = False
+        self._orbit_started_moved = False
+        self._orbit_press_global = QPoint()
+        self._orbit_last_x = 0
+        self._auto_spin_3d = False
+
         # Headpat hover tracking
         self._head_hover_travel = 0.0
         self._last_head_hover_x: float | None = None
@@ -116,6 +128,37 @@ class CompanionWindow(QWidget):
         self.show()
         if self.settings.enable_bubbles:
             QTimer.singleShot(650, lambda: self._say(pick_greeting(), mood="happy", duration=4.5))
+
+    def _create_renderer(self, mode: str) -> tuple[CharacterRigRenderer | Character3DRenderer, bool]:
+        if mode == "3d" and MODEL_3D_PATH.exists():
+            return Character3DRenderer(MODEL_3D_PATH), True
+        return CharacterRigRenderer(), False
+
+    def _switch_character_mode(self, mode: str) -> None:
+        target_3d = mode == "3d" and MODEL_3D_PATH.exists()
+        if target_3d == self._is_3d:
+            return
+        old_renderer = self.renderer
+        self.renderer, self._is_3d = self._create_renderer("3d" if target_3d else "2d")
+        if hasattr(old_renderer, "cleanup"):
+            old_renderer.cleanup()
+        self.settings.character_mode = "3d" if self._is_3d else "2d"
+        save_settings(self.settings)
+        if hasattr(self, "tray"):
+            self.tray.setToolTip(
+                "Neo Patisserie — живой 3D-помощник" if self._is_3d else "Neo Patisserie — живой 2D-помощник"
+            )
+        self._sync_window_size()
+        self._clamp_to_screens()
+        self._update_bubble_position()
+        msg = "Переключилась на 3D-модель!" if self._is_3d else "Переключилась на 2D-персонажа!"
+        self._say(msg, mood="happy", duration=3.0, blush=True)
+
+    def _reset_3d_yaw(self) -> None:
+        self._auto_spin_3d = False
+        self.settings.model_yaw_deg = -10.5
+        save_settings(self.settings)
+        self._say("Возвращаюсь в обычный ракурс!", mood="wink", duration=2.4)
 
     def _apply_window_flags(self, initial: bool = False) -> None:
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
@@ -163,9 +206,20 @@ class CompanionWindow(QWidget):
             save_settings(self.settings)
         self._update_bubble_position()
 
+    def _head_anchor_canvas(self) -> QPointF:
+        if self._is_3d:
+            return self.renderer.head_anchor_canvas()
+        return QPointF(432.0, 55.0)
+
+    def _eye_center_canvas(self) -> QPointF:
+        if self._is_3d:
+            return self.renderer.eye_center_canvas()
+        return QPointF(432.0, 214.0)
+
     def _head_anchor_global(self) -> QPoint:
-        hx = int(round(self.x() + 432 * self.settings.scale))
-        hy = int(round(self.y() + 55 * self.settings.scale))
+        pt = self._head_anchor_canvas()
+        hx = int(round(self.x() + pt.x() * self.settings.scale))
+        hy = int(round(self.y() + pt.y() * self.settings.scale))
         return QPoint(hx, hy)
 
     def _update_bubble_position(self) -> None:
@@ -206,8 +260,9 @@ class CompanionWindow(QWidget):
 
         # Global cursor tracking vector from her eyes
         if self.settings.track_cursor and not self._was_auto_sleeping:
-            eye_gx = self.x() + 432.0 * self.settings.scale
-            eye_gy = self.y() + 214.0 * self.settings.scale
+            eye_pt = self._eye_center_canvas()
+            eye_gx = self.x() + eye_pt.x() * self.settings.scale
+            eye_gy = self.y() + eye_pt.y() * self.settings.scale
             dx = cursor.x() - eye_gx
             dy = cursor.y() - eye_gy
             nx = math.tanh(dx / 340.0)
@@ -216,12 +271,24 @@ class CompanionWindow(QWidget):
         else:
             self.animator.set_gaze_target(0.0, 0.0)
 
+        if self._is_3d and self._auto_spin_3d and not self._orbiting:
+            self.settings.model_yaw_deg = (self.settings.model_yaw_deg + dt * 28.0 + 180.0) % 360.0 - 180.0
+
         self.animator.step(dt)
         self.update()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
-        self.renderer.render(painter, self.animator.state, self.settings.scale)
+        if self._is_3d:
+            self.renderer.render(
+                painter,
+                self.animator.state,
+                self.settings.scale,
+                yaw_deg=self.settings.model_yaw_deg,
+                time_sec=self.animator.time_sec,
+            )
+        else:
+            self.renderer.render(painter, self.animator.state, self.settings.scale)
 
     def mousePressEvent(self, event) -> None:
         self._last_activity_time = time.monotonic()
@@ -229,6 +296,21 @@ class CompanionWindow(QWidget):
             self._was_auto_sleeping = False
             self.animator.set_idle_sleep(False)
             self._say(random.choice(WAKE_LINES), mood="surprised", duration=3.0)
+
+        if self._is_3d and (
+            event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton)
+            or (
+                event.button() == Qt.MouseButton.LeftButton
+                and (event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            )
+        ):
+            gpos = event.globalPosition().toPoint()
+            self._orbiting = True
+            self._orbit_started_moved = False
+            self._orbit_press_global = gpos
+            self._orbit_last_x = gpos.x()
+            event.accept()
+            return
 
         if event.button() == Qt.MouseButton.LeftButton:
             self._press_global = event.globalPosition().toPoint()
@@ -245,6 +327,18 @@ class CompanionWindow(QWidget):
     def mouseMoveEvent(self, event) -> None:
         gpos = event.globalPosition().toPoint()
         self._last_activity_time = time.monotonic()
+
+        if self._orbiting:
+            if not self._orbit_started_moved and (gpos - self._orbit_press_global).manhattanLength() >= 5:
+                self._orbit_started_moved = True
+                self._auto_spin_3d = False
+            if self._orbit_started_moved:
+                dx = gpos.x() - self._orbit_last_x
+                self._orbit_last_x = gpos.x()
+                self.settings.model_yaw_deg = (
+                    (self.settings.model_yaw_deg + dx * 0.55 + 180.0) % 360.0 - 180.0
+                )
+            return
 
         if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
             if self.settings.lock_position:
@@ -283,14 +377,26 @@ class CompanionWindow(QWidget):
             if self._head_hover_travel > 85.0 and (now - self._last_headpat_time) > 2.8:
                 self._head_hover_travel = 0.0
                 self._last_headpat_time = now
-                self.animator.spawn_burst("heart", 432.0, 125.0, count=5)
-                self.animator.spawn_burst("sparkle", 432.0, 105.0, count=4)
+                hpt = self._head_anchor_canvas()
+                self.animator.spawn_burst("heart", hpt.x(), hpt.y() + 70.0, count=5)
+                self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 50.0, count=4)
                 self._say(pick_zone_line("head"), mood="happy", duration=3.4, blush=True)
         else:
             self._last_head_hover_x = None
             self._head_hover_travel *= 0.85
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._orbiting:
+            moved = self._orbit_started_moved
+            self._orbiting = False
+            self._orbit_started_moved = False
+            if moved:
+                save_settings(self.settings)
+            elif event.button() == Qt.MouseButton.RightButton:
+                self._show_context_menu(event.globalPosition().toPoint())
+            event.accept()
+            return
+
         if event.button() != Qt.MouseButton.LeftButton:
             return
         was_drag = self._drag_started_moved
@@ -331,8 +437,9 @@ class CompanionWindow(QWidget):
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.animator.spawn_burst("heart", 432.0, 140.0, count=6)
-            self.animator.spawn_burst("sparkle", 432.0, 110.0, count=6)
+            hpt = self._head_anchor_canvas()
+            self.animator.spawn_burst("heart", hpt.x(), hpt.y() + 80.0, count=6)
+            self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 50.0, count=6)
             self._say(pick_greeting(), mood="happy", duration=4.2, blush=True)
 
     def wheelEvent(self, event) -> None:
@@ -360,7 +467,8 @@ class CompanionWindow(QWidget):
     def _start_timer(self, minutes: int, label: str) -> None:
         self._reminder_label = label
         self._reminder_timer.start(minutes * 60 * 1000)
-        self.animator.spawn_burst("sparkle", 432.0, 110.0, count=5)
+        hpt = self._head_anchor_canvas()
+        self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 55.0, count=5)
         self._say(f"Поставила таймер на {minutes} мин: «{label}»!", mood="wink", duration=3.8)
 
     def _on_reminder_fired(self) -> None:
@@ -370,8 +478,9 @@ class CompanionWindow(QWidget):
             self.show()
         self._was_auto_sleeping = False
         self.animator.set_idle_sleep(False)
-        self.animator.spawn_burst("sparkle", 432.0, 110.0, count=8)
-        self.animator.spawn_burst("heart", 432.0, 140.0, count=5)
+        hpt = self._head_anchor_canvas()
+        self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 55.0, count=8)
+        self.animator.spawn_burst("heart", hpt.x(), hpt.y() + 80.0, count=5)
         self._say(f"Дзынь! {self._reminder_label}", mood="happy", duration=7.0, blush=True)
 
     def _open_custom_timer(self) -> None:
@@ -392,6 +501,34 @@ class CompanionWindow(QWidget):
 
     def _populate_menu(self, menu: QMenu) -> None:
         menu.setStyleSheet(MENU_QSS)
+
+        # Character mode submenu (2D rig vs 3D OpenGL model)
+        mode_menu = menu.addMenu("Модель персонажа")
+        mode_group = QActionGroup(mode_menu)
+        mode_group.setExclusive(True)
+        for mkey, mlabel, enabled in [
+            ("2d", "2D Персонаж (оригинал)", True),
+            ("3d", "3D Модель (OpenGL)", MODEL_3D_PATH.exists()),
+        ]:
+            m_act = QAction(mlabel, mode_menu, checkable=True)
+            m_act.setEnabled(enabled)
+            m_act.setChecked((self._is_3d and mkey == "3d") or (not self._is_3d and mkey == "2d"))
+            m_act.triggered.connect(lambda _chk, k=mkey: self._switch_character_mode(k))
+            mode_group.addAction(m_act)
+            mode_menu.addAction(m_act)
+
+        if self._is_3d:
+            cam_menu = menu.addMenu("3D-ракурс")
+            act_front = QAction("Спереди (сбросить угол)", cam_menu)
+            act_front.triggered.connect(self._reset_3d_yaw)
+            cam_menu.addAction(act_front)
+
+            act_spin = QAction("Плавное авто-вращение 360°", cam_menu, checkable=True)
+            act_spin.setChecked(self._auto_spin_3d)
+            act_spin.triggered.connect(lambda chk: setattr(self, "_auto_spin_3d", bool(chk)))
+            cam_menu.addAction(act_spin)
+
+        menu.addSeparator()
 
         # Mood submenu
         mood_menu = menu.addMenu("Настроение")
@@ -540,7 +677,9 @@ class CompanionWindow(QWidget):
         icon_path = Path(ASSETS_DIR) / "tray_icon.png"
         icon = QIcon(str(icon_path)) if icon_path.exists() else QIcon()
         self.tray = QSystemTrayIcon(icon, self)
-        self.tray.setToolTip("Neo Patisserie — живой 2D-помощник")
+        self.tray.setToolTip(
+            "Neo Patisserie — живой 3D-помощник" if self._is_3d else "Neo Patisserie — живой 2D-помощник"
+        )
         self.tray.activated.connect(self._on_tray_activated)
         self._tray_menu = QMenu(self)
         self._tray_menu.aboutToShow.connect(self._rebuild_tray_menu)
@@ -564,10 +703,21 @@ class CompanionWindow(QWidget):
         ):
             self._toggle_visible()
 
+    def closeEvent(self, event) -> None:
+        self._frame_timer.stop()
+        self._reminder_timer.stop()
+        if hasattr(self.renderer, "cleanup"):
+            self.renderer.cleanup()
+        super().closeEvent(event)
+
     def _quit_app(self) -> None:
         self.settings.pos_x = self.x()
         self.settings.pos_y = self.y()
         save_settings(self.settings)
+        self._frame_timer.stop()
+        self._reminder_timer.stop()
+        if hasattr(self.renderer, "cleanup"):
+            self.renderer.cleanup()
         self.bubble.close()
         self.tray.hide()
         QApplication.quit()

@@ -15,9 +15,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.companion_window import CompanionWindow
-from src.config import CompanionSettings, load_settings, save_settings
+from src.config import MODEL_3D_PATH, CompanionSettings, load_settings, save_settings
 from src.physics import CompanionAnimator
+from src.renderer_3d import Character3DRenderer
 from src.rig_renderer import CharacterRigRenderer
+from src.widgets import CharacterSelectDialog
 
 SCRATCH_DIR = ROOT / "_verify"
 
@@ -141,15 +143,94 @@ class CompanionTests(unittest.TestCase):
         win.close()
 
     def test_settings_roundtrip(self) -> None:
-        s = CompanionSettings(scale=0.52, pos_x=100, pos_y=200, notes="test note")
-        save_settings(s)
-        loaded = load_settings()
-        self.assertAlmostEqual(loaded.scale, 0.52)
-        self.assertEqual(loaded.notes, "test note")
-        # Clean up test settings file so first-run defaults stay fresh
         cfg_file = ROOT / "settings.json"
-        if cfg_file.exists():
-            cfg_file.unlink()
+        backup = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else None
+        try:
+            s = CompanionSettings(character_mode="3d", model_yaw_deg=15.0, scale=0.52, pos_x=100, pos_y=200, notes="test note")
+            save_settings(s)
+            loaded = load_settings()
+            self.assertEqual(loaded.character_mode, "3d")
+            self.assertAlmostEqual(loaded.model_yaw_deg, 15.0)
+            self.assertAlmostEqual(loaded.scale, 0.52)
+            self.assertEqual(loaded.notes, "test note")
+        finally:
+            if backup is not None:
+                cfg_file.write_text(backup, encoding="utf-8")
+            elif cfg_file.exists():
+                cfg_file.unlink()
+
+    def test_3d_renderer_and_visual_sheet(self) -> None:
+        self.assertTrue(MODEL_3D_PATH.exists(), f"Missing 3D model: {MODEL_3D_PATH}")
+        r = Character3DRenderer(MODEL_3D_PATH)
+        try:
+            scale = 0.48
+            w = int(round(r.canvas_w * scale))
+            h = int(round(r.canvas_h * scale))
+            scenarios = [
+                ("front_neutral", "neutral", "neutral", 0.0, 0.0, 0.0, 0.0, -10.5),
+                ("happy_pat", "happy", "happy", 0.0, 0.0, 0.0, 1.0, -10.5),
+                ("wink_right", "wink", "cat", -0.7, 0.1, 0.0, 0.6, -10.5),
+                ("sleepy", "sleepy", "sleepy", 0.0, 0.0, 0.0, 0.0, -10.5),
+                ("rotated_side", "neutral", "neutral", 0.8, -0.2, 0.0, 0.0, 42.0),
+            ]
+            sheet = QImage(w * len(scenarios), h, QImage.Format.Format_ARGB32)
+            sheet.fill(QColor(24, 27, 35))
+            sp = QPainter(sheet)
+            for idx, (_name, mood, mouth, lx, ly, blink, blush, yaw) in enumerate(scenarios):
+                anim = CompanionAnimator()
+                st = anim.state
+                st.mood = mood
+                st.mouth = mouth
+                st.look_x = lx
+                st.look_y = ly
+                st.blink = blink
+                st.blush_alpha = blush
+                st.halo_glow = 0.9
+                frame = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+                frame.fill(QColor(24, 27, 35))
+                fp = QPainter(frame)
+                r.render(fp, st, scale, yaw_deg=yaw, time_sec=1.2)
+                fp.end()
+                sp.drawImage(idx * w, 0, frame)
+            sp.end()
+            SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+            out_path = SCRATCH_DIR / "qt_render_3d_verify.png"
+            self.assertTrue(sheet.save(str(out_path)))
+            self.assertEqual(r.hit_zone(QPointF(432, 180)), "head")
+        finally:
+            r.cleanup()
+
+    def test_3d_window_and_selector_dialog(self) -> None:
+        dlg = CharacterSelectDialog(initial_mode="3d")
+        self.assertEqual(dlg.selected_mode, "3d")
+        dlg.card_2d.clicked.emit("2d")
+        self.assertEqual(dlg.selected_mode, "2d")
+        dlg.card_3d.clicked.emit("3d")
+        self.assertEqual(dlg.selected_mode, "3d")
+        dlg.close()
+
+        cfg_file = ROOT / "settings.json"
+        backup = cfg_file.read_text(encoding="utf-8") if cfg_file.exists() else None
+        try:
+            win = CompanionWindow(character_mode="3d")
+            self.app.processEvents()
+            self.assertTrue(win._is_3d)
+            self.assertTrue(win.isVisible())
+            pix = win.grab()
+            self.assertFalse(pix.isNull())
+            img = pix.toImage()
+            corner = QColor.fromRgba(img.pixel(2, 2))
+            chest = QColor.fromRgba(img.pixel(win.width() // 2, int(win.height() * 0.40)))
+            self.assertEqual(corner.alpha(), 0)
+            self.assertGreater(chest.alpha(), 200)
+            win.bubble.hide()
+            win.tray.hide()
+            win.close()
+        finally:
+            if backup is not None:
+                cfg_file.write_text(backup, encoding="utf-8")
+            elif cfg_file.exists():
+                cfg_file.unlink()
 
 
 if __name__ == "__main__":

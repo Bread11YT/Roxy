@@ -10,6 +10,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 ASSETS_DIR = BASE_DIR / "assets"
 LAYERS_DIR = ASSETS_DIR / "layers"
 RIG_CONFIG_PATH = ASSETS_DIR / "rig.json"
+MODEL_3D_PATH = ASSETS_DIR / "models" / "roxy_v2.glb"
 SETTINGS_PATH = BASE_DIR / "settings.json"
 
 
@@ -17,6 +18,8 @@ SETTINGS_PATH = BASE_DIR / "settings.json"
 class CompanionSettings:
     """User preferences persisted across restarts."""
 
+    character_mode: str = "2d"  # "2d" | "3d"
+    model_yaw_deg: float = -10.5
     scale: float = 0.0  # 0.0 means auto-pick based on screen height on first run
     pos_x: int | None = None
     pos_y: int | None = None

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
@@ -13,9 +15,10 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,6 +28,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from .config import ASSETS_DIR, BASE_DIR, MODEL_3D_PATH
 
 
 THEME_QSS = """
@@ -298,4 +303,186 @@ class QuickNotesDialog(QDialog):
 
     def _save(self) -> None:
         self.notes_saved.emit(self.editor.toPlainText())
+        self.accept()
+
+
+class _ModeCard(QFrame):
+    """Clickable character mode selection card for pre-launch dialog."""
+
+    clicked = Signal(str)
+    double_clicked = Signal(str)
+
+    def __init__(
+        self,
+        mode: str,
+        title: str,
+        subtitle: str,
+        thumb_path: Path,
+        crop_top: bool = False,
+        enabled: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.mode = mode
+        self._selected = False
+        self.setEnabled(enabled)
+        self.setCursor(Qt.CursorShape.PointingHandCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.setFixedSize(214, 290)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        img_lbl = QLabel()
+        img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        img_lbl.setFixedSize(188, 188)
+        img_lbl.setStyleSheet("background-color: #25202C; border-radius: 10px;")
+
+        if thumb_path.exists():
+            px = QPixmap(str(thumb_path))
+            if not px.isNull():
+                if crop_top:
+                    side = min(px.width(), int(px.height() * 0.45))
+                    x0 = (px.width() - side) // 2
+                    y0 = int(px.height() * 0.03)
+                    px = px.copy(x0, y0, side, side)
+                scaled = px.scaled(
+                    188,
+                    188,
+                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                if scaled.width() > 188 or scaled.height() > 188:
+                    scaled = scaled.copy(
+                        max(0, (scaled.width() - 188) // 2),
+                        max(0, (scaled.height() - 188) // 2),
+                        188,
+                        188,
+                    )
+                img_lbl.setPixmap(scaled)
+        layout.addWidget(img_lbl)
+
+        title_lbl = QLabel(title)
+        title_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_lbl.setStyleSheet("font-size: 15px; font-weight: 700; color: #FFD17A; background: transparent;")
+        layout.addWidget(title_lbl)
+
+        sub_lbl = QLabel(subtitle)
+        sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub_lbl.setWordWrap(True)
+        sub_lbl.setStyleSheet("font-size: 12px; color: #D9CCB8; background: transparent;")
+        layout.addWidget(sub_lbl)
+
+        self._apply_style()
+
+    def set_selected(self, selected: bool) -> None:
+        self._selected = selected
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        if self._selected:
+            self.setStyleSheet(
+                "_ModeCard { background-color: #2B231B; border: 2px solid #F3A833; border-radius: 12px; }"
+            )
+        else:
+            self.setStyleSheet(
+                "_ModeCard { background-color: #221D1A; border: 1.5px solid #4A3924; border-radius: 12px; }"
+                "_ModeCard:hover { border-color: #9E7437; background-color: #28211C; }"
+            )
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self.clicked.emit(self.mode)
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self.double_clicked.emit(self.mode)
+        super().mouseDoubleClickEvent(event)
+
+
+class CharacterSelectDialog(QDialog):
+    """Pre-launch Neo Patisserie selector to choose between 2D rig and 3D model."""
+
+    def __init__(self, initial_mode: str = "3d", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Roxy · Neo Patisserie — Выбор персонажа")
+        self.setStyleSheet(THEME_QSS)
+        self.setFixedWidth(486)
+
+        has_3d = MODEL_3D_PATH.exists()
+        self.selected_mode = initial_mode if (initial_mode == "2d" or has_3d) else "2d"
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        hdr = QLabel("Выберите версию Roxy для запуска:")
+        hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr.setStyleSheet("font-size: 16px; font-weight: 700; color: #FFD17A;")
+        layout.addWidget(hdr)
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(14)
+
+        thumb_2d = BASE_DIR / "assets_raw" / "base_idle.jpg"
+        crop_2d = thumb_2d.exists()
+        if not crop_2d:
+            thumb_2d = ASSETS_DIR / "tray_icon.png"
+
+        thumb_3d = BASE_DIR / "model-scrap-v2" / "Roxy_Portrait.png"
+        if not thumb_3d.exists():
+            thumb_3d = ASSETS_DIR / "tray_icon.png"
+
+        self.card_2d = _ModeCard(
+            "2d",
+            "2D Персонаж",
+            "Оригинальный 2D-арт\nЖивой слоёный риг 60 FPS",
+            thumb_2d,
+            crop_top=crop_2d,
+        )
+        self.card_3d = _ModeCard(
+            "3d",
+            "3D Модель",
+            "Модель из Blender в OpenGL\nВращение 360° и свечение" if has_3d else "Файл модели не найден",
+            thumb_3d,
+            crop_top=False,
+            enabled=has_3d,
+        )
+
+        self.card_2d.clicked.connect(self._select_mode)
+        self.card_3d.clicked.connect(self._select_mode)
+        self.card_2d.double_clicked.connect(self._launch_mode)
+        self.card_3d.double_clicked.connect(self._launch_mode)
+
+        cards_row.addWidget(self.card_2d)
+        cards_row.addWidget(self.card_3d)
+        layout.addLayout(cards_row)
+
+        hint = QLabel("Подсказка: в 3D-режиме модель можно крутить, зажав правую кнопку мыши.")
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hint.setStyleSheet("font-size: 11px; color: #B5A48B;")
+        layout.addWidget(hint)
+
+        btns = QHBoxLayout()
+        btn_cancel = QPushButton("Отмена")
+        btn_cancel.clicked.connect(self.reject)
+        self.btn_launch = QPushButton("Запустить")
+        self.btn_launch.setObjectName("PrimaryBtn")
+        self.btn_launch.setDefault(True)
+        self.btn_launch.clicked.connect(self.accept)
+        btns.addStretch()
+        btns.addWidget(btn_cancel)
+        btns.addWidget(self.btn_launch)
+        layout.addLayout(btns)
+
+        self._select_mode(self.selected_mode)
+
+    def _select_mode(self, mode: str) -> None:
+        self.selected_mode = mode
+        self.card_2d.set_selected(mode == "2d")
+        self.card_3d.set_selected(mode == "3d")
+
+    def _launch_mode(self, mode: str) -> None:
+        self._select_mode(mode)
         self.accept()
