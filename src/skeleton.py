@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .config import ASSETS_DIR
+
 MAX_BONES = 32
 
 # Standard VRM 1.0 Humanoid bone hierarchy + Roxy secondary bones in GLTF Y-up space (+Z forward).
@@ -1424,7 +1426,7 @@ _VRMA_PACK_FILES: tuple[tuple[str, str], ...] = (
 
 def register_bundled_vrma_clips() -> None:
     """Load extracted `.vrma` motion pack clips from `assets/animations/` into `ANIMATION_CLIPS`."""
-    anim_dir = Path(__file__).resolve().parent.parent / "assets" / "animations"
+    anim_dir = ASSETS_DIR / "animations"
     if not anim_dir.exists():
         return
     for key, fname in _VRMA_PACK_FILES:

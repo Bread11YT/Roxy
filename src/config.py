@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+if getattr(sys, "frozen", False):
+    BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    APP_DIR = Path(sys.executable).resolve().parent
+else:
+    BASE_DIR = Path(__file__).resolve().parent.parent
+    APP_DIR = BASE_DIR
+
 ASSETS_DIR = BASE_DIR / "assets"
 LAYERS_DIR = ASSETS_DIR / "layers"
 RIG_CONFIG_PATH = ASSETS_DIR / "rig.json"
 MODEL_3D_PATH = ASSETS_DIR / "models" / "roxy_v2.glb"
-SETTINGS_PATH = BASE_DIR / "settings.json"
+SETTINGS_PATH = APP_DIR / "settings.json"
 
 
 @dataclass
