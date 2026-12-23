@@ -56,8 +56,13 @@ class RigState:
     body_yaw_offset_deg: float = 0.0
     arm_left_deg: float = 0.0
     arm_left_fwd_deg: float = 0.0
+    arm_left_elbow_deg: float = 0.0
+    arm_left_elbow_fwd_deg: float = 0.0
     arm_right_deg: float = 0.0
     arm_right_fwd_deg: float = 0.0
+    arm_right_elbow_deg: float = 0.0
+    arm_right_elbow_fwd_deg: float = 0.0
+    arm_right_wrist_deg: float = 0.0
     toast_swing_deg: float = 0.0
     baguette_swing_deg: float = 0.0
     pigtail_left_deg: float = 0.0
@@ -298,26 +303,37 @@ class CompanionAnimator:
         extra_head_dy = 0.0
 
         if mood == "sleepy":
-            arm_l = -1.5
-            arm_l_fwd = -1.5
-            arm_r = -3.0 + math.sin(t * 1.15) * 0.8
-            arm_r_fwd = -2.0
+            arm_l = -7.0
+            arm_l_fwd = -6.0
+            arm_r = -7.0 + math.sin(t * 1.15) * 0.8
+            arm_r_fwd = -6.0
         else:
-            arm_l = 1.2 + math.sin(t * 1.65) * 1.6
-            arm_l_fwd = math.sin(t * 1.05) * 2.2
-            arm_r = 1.5 + math.sin(t * 1.65 + 0.8) * 2.0
-            arm_r_fwd = math.sin(t * 1.15 + 0.4) * 2.8
+            arm_l = -3.5 + math.sin(t * 1.65) * 1.4
+            arm_l_fwd = -5.0 + math.sin(t * 1.05) * 1.8
+            arm_r = -3.5 + math.sin(t * 1.65 + 0.8) * 1.4
+            arm_r_fwd = -5.0 + math.sin(t * 1.15 + 0.4) * 2.0
 
         pt_dance_impulse = 0.0
         toast_target = -idle_sway * 2.2
         bag_target = -idle_sway * 1.6
+        arm_l_elbow = 4.0
+        arm_l_elbow_fwd = -6.0
+        arm_r_elbow = 4.0
+        arm_r_elbow_fwd = -6.0
+        arm_r_wrist = 0.0
 
         if active_action == "wave":
             env = math.sin(action_u * math.pi) ** 0.55
             wave_osc = math.sin(action_u * math.pi * 6.0)
-            arm_r = env * (68.0 + 22.0 * wave_osc)
-            arm_r_fwd = env * 14.0
-            arm_l = 4.5 * env
+            arm_r = -3.5 + env * (17.5 + 4.0 * wave_osc)
+            arm_r_fwd = env * -48.0 + (1.0 - env) * (-5.0)
+            arm_r_elbow = env * (18.0 + 18.0 * wave_osc) + (1.0 - env) * 4.0
+            arm_r_elbow_fwd = env * -76.0 + (1.0 - env) * -6.0
+            arm_r_wrist = env * (16.0 * wave_osc)
+            arm_l = -3.5
+            arm_l_fwd = -5.0
+            arm_l_elbow = 5.0
+            arm_l_elbow_fwd = -6.0
             extra_head_tilt = 7.5 * env
             body_yaw_off += -6.5 * env
         elif active_action == "jump":
@@ -328,10 +344,14 @@ class CompanionAnimator:
                 air = (action_u - 0.14) / 0.70
                 body_jump = math.sin(air * math.pi) ** 0.85
                 body_squash_y = 1.0 + 0.045 * body_jump
-                arm_l = 15.0 * body_jump
-                arm_r = 15.0 * body_jump
-                arm_l_fwd = 8.0 * body_jump
-                arm_r_fwd = 8.0 * body_jump
+                arm_l = 14.0 * body_jump
+                arm_r = 14.0 * body_jump
+                arm_l_fwd = -18.0 * body_jump
+                arm_r_fwd = -18.0 * body_jump
+                arm_l_elbow = 18.0 * body_jump
+                arm_r_elbow = 18.0 * body_jump
+                arm_l_elbow_fwd = -28.0 * body_jump
+                arm_r_elbow_fwd = -28.0 * body_jump
             else:
                 land = (action_u - 0.84) / 0.16
                 body_squash_y = 1.0 - 0.07 * math.sin(land * math.pi)
@@ -343,6 +363,12 @@ class CompanionAnimator:
             body_squash_y = 1.0 + 0.025 * env
             arm_l = 13.0 * env
             arm_r = 13.0 * env
+            arm_l_fwd = -14.0 * env
+            arm_r_fwd = -14.0 * env
+            arm_l_elbow = 14.0 * env
+            arm_r_elbow = 14.0 * env
+            arm_l_elbow_fwd = -22.0 * env
+            arm_r_elbow_fwd = -22.0 * env
             toast_target += 14.0 * env
             bag_target += -10.0 * env
         elif active_action == "dance":
@@ -355,10 +381,14 @@ class CompanionAnimator:
             idle_sway += sway * 0.9 * env
             extra_tilt += sway * 4.2 * env
             body_yaw_off += sway * 13.0 * env
-            arm_l = env * (7.5 + 11.0 * math.sin(beat))
-            arm_l_fwd = env * (12.0 * sway)
-            arm_r = env * (7.5 - 11.0 * math.sin(beat))
-            arm_r_fwd = env * (-12.0 * sway)
+            arm_l = env * (4.0 + 10.0 * math.sin(beat))
+            arm_l_fwd = env * (-16.0 - 14.0 * sway)
+            arm_l_elbow = env * (12.0 + 10.0 * math.sin(beat))
+            arm_l_elbow_fwd = env * (-28.0 - 16.0 * math.sin(beat))
+            arm_r = env * (4.0 - 10.0 * math.sin(beat))
+            arm_r_fwd = env * (-16.0 + 14.0 * sway)
+            arm_r_elbow = env * (12.0 - 10.0 * math.sin(beat))
+            arm_r_elbow_fwd = env * (-28.0 + 16.0 * math.sin(beat))
             extra_head_tilt = sway * 8.0 * env
             extra_head_dy = -hop * 2.4 * env
             pt_dance_impulse = sway * 3.5 * env
@@ -372,8 +402,10 @@ class CompanionAnimator:
             beat = t * 6.8
             extra_head_dy = math.sin(beat) * 3.2 * env
             extra_head_tilt = math.sin(beat * 0.5) * 4.5 * env
-            arm_r = env * (4.0 + 5.5 * math.sin(beat))
-            arm_r_fwd = env * 6.0
+            arm_r = env * (2.0 + 4.5 * math.sin(beat))
+            arm_r_fwd = env * -12.0
+            arm_r_elbow = env * (10.0 + 6.0 * math.sin(beat))
+            arm_r_elbow_fwd = env * -18.0
         elif active_action == "peek":
             env = math.sin(action_u * math.pi) ** 0.6
             extra_head_tilt = 12.5 * env
@@ -408,8 +440,13 @@ class CompanionAnimator:
         self.state.body_yaw_offset_deg = body_yaw_off
         self.state.arm_left_deg = arm_l
         self.state.arm_left_fwd_deg = arm_l_fwd
+        self.state.arm_left_elbow_deg = arm_l_elbow
+        self.state.arm_left_elbow_fwd_deg = arm_l_elbow_fwd
         self.state.arm_right_deg = arm_r
         self.state.arm_right_fwd_deg = arm_r_fwd
+        self.state.arm_right_elbow_deg = arm_r_elbow
+        self.state.arm_right_elbow_fwd_deg = arm_r_elbow_fwd
+        self.state.arm_right_wrist_deg = arm_r_wrist
         self.state.toast_swing_deg = max(-22.0, min(22.0, self.toast_spring.step(dt, toast_target)))
         self.state.baguette_swing_deg = max(-18.0, min(18.0, self.baguette_spring.step(dt, bag_target)))
 

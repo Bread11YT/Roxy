@@ -58,19 +58,31 @@ VERT_SRC = """#version 330 core
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec3 aArmWeights;
 
 uniform mat4 uModel;
 uniform mat4 uViewProj;
 uniform mat3 uNormalMat;
+uniform float uUseArmSkin;
+uniform mat4 uArmJoints[3];
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec4 vColor;
 
 void main() {
-    vec4 wp = uModel * vec4(aPos, 1.0);
+    vec4 localPos = vec4(aPos, 1.0);
+    vec3 localNorm = aNormal;
+    if (uUseArmSkin > 0.5) {
+        mat4 sm = aArmWeights.x * uArmJoints[0]
+                + aArmWeights.y * uArmJoints[1]
+                + aArmWeights.z * uArmJoints[2];
+        localPos = sm * localPos;
+        localNorm = mat3(sm) * localNorm;
+    }
+    vec4 wp = uModel * localPos;
     vWorldPos = wp.xyz;
-    vNormal = normalize(uNormalMat * aNormal);
+    vNormal = normalize(uNormalMat * localNorm);
     vColor = aColor;
     gl_Position = uViewProj * wp;
 }
@@ -403,7 +415,13 @@ class Character3DRenderer:
                 else:
                     col = np.ones((n_verts, 4), dtype=np.float32)
 
-                interleaved = np.hstack([pos, norm, col]).astype(np.float32)
+                if mesh_idx == arm_left_mesh_idx:
+                    arm_w = self._compute_left_arm_weights(pos, mat_name)
+                else:
+                    arm_w = np.zeros((n_verts, 3), dtype=np.float32)
+                    arm_w[:, 0] = 1.0
+
+                interleaved = np.hstack([pos, norm, col, arm_w]).astype(np.float32)
                 if "indices" in p:
                     indices = read_accessor(p["indices"]).astype(np.uint32).ravel()
                 else:
@@ -444,6 +462,87 @@ class Character3DRenderer:
                 relaxed_right.append((mirrored, tris[:, ::-1].ravel().copy(), mat_idx))
             self._raw_meshes[arm_right_mesh_idx] = relaxed_right
 
+    @staticmethod
+    def _compute_left_arm_weights(pos: np.ndarray, mat_name: str) -> np.ndarray:
+        """Compute smooth `(w_shoulder, w_elbow, w_wrist)` weights in `part_arm_left` local space."""
+        n = len(pos)
+        w = np.zeros((n, 3), dtype=np.float32)
+        if mat_name in ("Peach porcelain", "Brioche"):
+            w[:, 2] = 1.0
+            return w
+
+        def _seg(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            ab = b - a
+            len2 = float(np.dot(ab, ab))
+            t = np.clip(((pos - a) @ ab) / len2, 0.0, 1.0)
+            d = np.linalg.norm(pos - (a + t[:, None] * ab), axis=1)
+            return d, t
+
+        def _sstep(x: np.ndarray, e0: float, e1: float) -> np.ndarray:
+            t = np.clip((x - e0) / (e1 - e0), 0.0, 1.0)
+            return (t * t * (3.0 - 2.0 * t)).astype(np.float32)
+
+        p_sh = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        p_el = np.array([-0.36, -0.91, 0.12], dtype=np.float32)
+        p_wr = np.array([-0.62, -1.42, 0.25], dtype=np.float32)
+        p_tip = np.array([-1.00, -1.78, 0.37], dtype=np.float32)
+
+        d_up, t_up = _seg(p_sh, p_el)
+        d_fo, t_fo = _seg(p_el, p_wr)
+        d_ha, _ = _seg(p_wr, p_tip)
+
+        in_hand = (d_ha <= d_fo) & (d_ha <= d_up)
+        in_fore = (~in_hand) & (d_fo <= d_up)
+        in_upper = ~(in_hand | in_fore)
+
+        w[in_hand, 2] = 1.0
+        if np.any(in_upper):
+            we = _sstep(t_up[in_upper], 0.72, 1.0) * 0.5
+            w[in_upper, 0] = 1.0 - we
+            w[in_upper, 1] = we
+        if np.any(in_fore):
+            tf = t_fo[in_fore]
+            ws = (1.0 - _sstep(tf, 0.0, 0.28)) * 0.5
+            ww = _sstep(tf, 0.68, 0.96)
+            w[in_fore, 0] = ws
+            w[in_fore, 1] = np.clip(1.0 - ws - ww, 0.0, 1.0)
+            w[in_fore, 2] = ww
+        return w
+
+    @staticmethod
+    def _arm_skin_matrices(node_name: str, state: RigState) -> list[QMatrix4x4]:
+        """Compute local `[shoulder, elbow, wrist]` skinning matrices for `arm_left_mesh` or `arm_right_mesh`."""
+        m_sh = QMatrix4x4()
+        m_el = QMatrix4x4()
+        m_wr = QMatrix4x4()
+        if node_name == "arm_left_mesh":
+            el_x, el_y, el_z = -0.36, -0.91, 0.12
+            wr_x, wr_y, wr_z = -0.62, -1.42, 0.25
+            el_rz = -state.arm_left_elbow_deg
+            el_rx = state.arm_left_elbow_fwd_deg
+            wr_rz = 0.0
+        else:
+            el_x, el_y, el_z = 0.36, -0.91, 0.12
+            wr_x, wr_y, wr_z = 0.62, -1.42, 0.25
+            el_rz = state.arm_right_elbow_deg
+            el_rx = state.arm_right_elbow_fwd_deg
+            wr_rz = state.arm_right_wrist_deg
+
+        if el_rz != 0.0 or el_rx != 0.0 or wr_rz != 0.0:
+            m_el.translate(el_x, el_y, el_z)
+            m_el.rotate(el_rz, 0.0, 0.0, 1.0)
+            m_el.rotate(el_rx, 1.0, 0.0, 0.0)
+            m_el.translate(-el_x, -el_y, -el_z)
+
+            m_wr.translate(el_x, el_y, el_z)
+            m_wr.rotate(el_rz, 0.0, 0.0, 1.0)
+            m_wr.rotate(el_rx, 1.0, 0.0, 0.0)
+            m_wr.translate(wr_x - el_x, wr_y - el_y, wr_z - el_z)
+            m_wr.rotate(wr_rz, 0.0, 0.0, 1.0)
+            m_wr.translate(-wr_x, -wr_y, -wr_z)
+
+        return [m_sh, m_el, m_wr]
+
     def _compile_prog(self, vsrc: str, fsrc: str) -> QOpenGLShaderProgram:
         prog = QOpenGLShaderProgram()
         if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, vsrc):
@@ -471,6 +570,7 @@ class Character3DRenderer:
                     "uModel",
                     "uViewProj",
                     "uNormalMat",
+                    "uUseArmSkin",
                     "uCamPos",
                     "uBaseColor",
                     "uRoughness",
@@ -481,6 +581,9 @@ class Character3DRenderer:
                     "uGlowOnly",
                 )
             }
+            self._u_arm_joints = [
+                self._prog_main.uniformLocation(f"uArmJoints[{i}]") for i in range(3)
+            ]
             self._u_blur = {
                 n: self._prog_blur.uniformLocation(n)
                 for n in ("uTex", "uDir")
@@ -506,7 +609,7 @@ class Character3DRenderer:
             self._quad_vao.release()
 
             # Upload all mesh primitives to GPU
-            stride = 10 * 4  # pos(3) + norm(3) + col(4)
+            stride = 13 * 4  # pos(3) + norm(3) + col(4) + arm_weights(3)
             self._prog_main.bind()
 
             def _upload_prims(raw_prims: list[tuple[np.ndarray, np.ndarray, int]]) -> list[_PrimitiveGPU]:
@@ -534,6 +637,8 @@ class Character3DRenderer:
                     self._prog_main.setAttributeBuffer(1, GL_FLOAT, 12, 3, stride)
                     self._prog_main.enableAttributeArray(2)
                     self._prog_main.setAttributeBuffer(2, GL_FLOAT, 24, 4, stride)
+                    self._prog_main.enableAttributeArray(3)
+                    self._prog_main.setAttributeBuffer(3, GL_FLOAT, 40, 3, stride)
 
                     vao.release()
                     gpu_prims.append(_PrimitiveGPU(vao, vbo, ibo, len(indices), mat_idx))
@@ -698,6 +803,11 @@ class Character3DRenderer:
         if node.mesh_idx is not None:
             prims = self._mesh_primitives.get(node.mesh_idx, ())
             um = self._u_main
+            is_arm = node.name in ("arm_left_mesh", "arm_right_mesh")
+            self._gl.glUniform1f(um["uUseArmSkin"], 1.0 if is_arm else 0.0)
+            if is_arm:
+                for ji, qm in enumerate(self._arm_skin_matrices(node.name, state)):
+                    self._prog_main.setUniformValue(self._u_arm_joints[ji], qm)
             self._prog_main.setUniformValue(um["uModel"], world_mat)
             self._prog_main.setUniformValue(um["uNormalMat"], world_mat.normalMatrix())
             blush_boost = state.blush_alpha if node.name == "Roxy" else 0.0
@@ -726,6 +836,8 @@ class Character3DRenderer:
                 prim.vao.bind()
                 self._gl.glDrawElements(GL_TRIANGLES, prim.index_count, GL_UNSIGNED_INT, _ZERO_PTR)
                 prim.vao.release()
+            if is_arm:
+                self._gl.glUniform1f(um["uUseArmSkin"], 0.0)
 
         for child_idx in node.children:
             self._draw_node_recursive(child_idx, world_mat, state, t, glow_only)
