@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
+import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+import numpy as np
 
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QImage, QPainter
@@ -19,6 +24,13 @@ from src.config import MODEL_3D_PATH, CompanionSettings, load_settings, save_set
 from src.physics import CompanionAnimator
 from src.renderer_3d import Character3DRenderer
 from src.rig_renderer import CharacterRigRenderer
+from src.skeleton import (
+    ANIMATION_CLIPS,
+    Skeleton,
+    SkeletonPose,
+    canonical_bone_name,
+    load_gltf_animations,
+)
 from src.widgets import CharacterSelectDialog
 
 SCRATCH_DIR = ROOT / "_verify"
@@ -271,6 +283,110 @@ class CompanionTests(unittest.TestCase):
                 cfg_file.write_text(backup, encoding="utf-8")
             elif cfg_file.exists():
                 cfg_file.unlink()
+
+    def test_humanoid_skeleton_vrma_loader_and_poses(self) -> None:
+        skel = Skeleton()
+        for req in (
+            "hips", "spine", "chest", "neck", "head",
+            "leftUpperArm", "leftLowerArm", "leftHand",
+            "rightUpperArm", "rightLowerArm", "rightHand",
+            "leftUpperLeg", "leftLowerLeg", "leftFoot",
+            "rightUpperLeg", "rightLowerLeg", "rightFoot",
+        ):
+            self.assertIn(req, skel.by_name)
+        self.assertEqual(canonical_bone_name("mixamorig:LeftArm"), "leftUpperArm")
+        self.assertEqual(canonical_bone_name("rightLowerLeg"), "rightLowerLeg")
+
+        _, skin0 = skel.compute_transforms(SkeletonPose())
+        for i in range(len(skel.bones)):
+            self.assertAlmostEqual(float(abs(skin0[i] - np.eye(4)).max()), 0.0, places=5)
+
+        # Verify VRMA / GLB animation loader on a minimal binary VRMA buffer
+        times = np.array([0.0, 1.0], dtype=np.float32)
+        quats = np.array([[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.5, 0.8660254]], dtype=np.float32)
+        bin_data = times.tobytes() + quats.tobytes()
+        while len(bin_data) % 4:
+            bin_data += b"\x00"
+        gltf = {
+            "asset": {"version": "2.0"},
+            "extensions": {"VRMC_vrm_animation": {"specVersion": "1.0", "humanoid": {"humanBones": {"leftUpperArm": {"node": 0}}}}},
+            "nodes": [{"name": "leftUpperArm"}],
+            "buffers": [{"byteLength": len(bin_data)}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": len(times.tobytes())},
+                {"buffer": 0, "byteOffset": len(times.tobytes()), "byteLength": len(quats.tobytes())},
+            ],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"},
+                {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC4"},
+            ],
+            "animations": [
+                {
+                    "name": "test_vrma_wave",
+                    "samplers": [{"input": 0, "output": 1, "interpolation": "LINEAR"}],
+                    "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}],
+                }
+            ],
+        }
+        jbytes = json.dumps(gltf).encode("utf-8")
+        while len(jbytes) % 4:
+            jbytes += b" "
+        glb_bytes = (
+            struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(jbytes) + 8 + len(bin_data))
+            + struct.pack("<II", len(jbytes), 0x4E4F534A)
+            + jbytes
+            + struct.pack("<II", len(bin_data), 0x004E4942)
+            + bin_data
+        )
+        with tempfile.NamedTemporaryFile(suffix=".vrma", delete=False) as tf:
+            tf.write(glb_bytes)
+            tmp_path = Path(tf.name)
+        try:
+            loaded = load_gltf_animations(tmp_path)
+            self.assertIn("test_vrma_wave", loaded)
+            clip = loaded["test_vrma_wave"]
+            self.assertAlmostEqual(clip.duration, 1.0, places=3)
+            self.assertGreater(clip.sample(1.0).get("leftUpperArm").rot[2], 50.0)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        # Render full humanoid pose sheet (skeleton overlay, jump crouch, bow, high wave, cheer)
+        r = Character3DRenderer(MODEL_3D_PATH)
+        try:
+            scale = 0.48
+            w = int(round(r.canvas_w * scale))
+            h = int(round(r.canvas_h * scale))
+            poses = [
+                ("humanoid_bones", SkeletonPose(), True, -10.5),
+                ("jump_crouch", ANIMATION_CLIPS["jump"].sample(0.16), False, -22.0),
+                ("bow", ANIMATION_CLIPS["bow"].sample(0.45), False, -26.0),
+                ("high_wave", ANIMATION_CLIPS["wave"].sample(0.38), False, -10.5),
+                ("cheer", ANIMATION_CLIPS["cheer"].sample(0.22), False, -10.5),
+            ]
+            sheet = QImage(w * len(poses), h, QImage.Format.Format_ARGB32)
+            sheet.fill(QColor(24, 27, 35))
+            sp = QPainter(sheet)
+            for idx, (_name, pose, show_b, yaw) in enumerate(poses):
+                anim = CompanionAnimator()
+                st = anim.state
+                st.mood = "happy"
+                st.mouth = "happy"
+                st.blush_alpha = 0.9
+                st.halo_glow = 0.9
+                st.pose = pose
+                r.show_bones = show_b
+                frame = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+                frame.fill(QColor(24, 27, 35))
+                fp = QPainter(frame)
+                r.render(fp, st, scale, yaw_deg=yaw, time_sec=1.0)
+                fp.end()
+                sp.drawImage(idx * w, 0, frame)
+            sp.end()
+            SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
+            out_path = SCRATCH_DIR / "qt_render_3d_humanoid.png"
+            self.assertTrue(sheet.save(str(out_path)))
+        finally:
+            r.cleanup()
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ import math
 import random
 from dataclasses import dataclass, field
 
+from .skeleton import ANIMATION_CLIPS, SkeletonPose
+
 
 @dataclass
 class Spring1D:
@@ -74,6 +76,7 @@ class RigState:
     mouth: str = "neutral"  # neutral | happy | cat | sleepy | surprised
     blush_alpha: float = 0.0
     active_action: str | None = None
+    pose: SkeletonPose = field(default_factory=SkeletonPose)
     particles: list[Particle] = field(default_factory=list)
 
 
@@ -143,13 +146,22 @@ class CompanionAnimator:
         """Start a one-shot expressive body/limb animation."""
         default_durations = {
             "wave": 2.1,
-            "jump": 0.82,
+            "jump": 0.88,
             "twirl": 1.25,
             "dance": 4.6,
-            "nod": 2.5,
-            "peek": 2.2,
+            "nod": 2.4,
+            "peek": 2.1,
+            "bow": 2.0,
+            "cheer": 2.1,
         }
-        dur = duration if duration is not None else default_durations.get(action, 2.0)
+        if duration is not None:
+            dur = duration
+        elif action in default_durations:
+            dur = default_durations[action]
+        elif action in ANIMATION_CLIPS:
+            dur = ANIMATION_CLIPS[action].duration
+        else:
+            dur = 2.0
         self._action_name = action
         self._action_start = self.time_sec
         self._action_until = self.time_sec + dur
@@ -158,6 +170,8 @@ class CompanionAnimator:
             self.pigtail_l.velocity += -38.0
             self.pigtail_r.velocity += 38.0
             self.toast_spring.velocity += -45.0
+        elif action == "wave" and self._forced_mood == "auto" and not self._is_sleepy_idle:
+            self.trigger_mood("happy", duration=dur * 0.92, blush=True)
         elif action == "twirl":
             self.pigtail_l.velocity += -55.0
             self.pigtail_r.velocity += 55.0
@@ -325,16 +339,18 @@ class CompanionAnimator:
         if active_action == "wave":
             env = math.sin(action_u * math.pi) ** 0.55
             wave_osc = math.sin(action_u * math.pi * 6.0)
-            arm_r = -3.5 + env * (17.5 + 4.0 * wave_osc)
-            arm_r_fwd = env * -48.0 + (1.0 - env) * (-5.0)
-            arm_r_elbow = env * (18.0 + 18.0 * wave_osc) + (1.0 - env) * 4.0
-            arm_r_elbow_fwd = env * -76.0 + (1.0 - env) * -6.0
-            arm_r_wrist = env * (16.0 * wave_osc)
-            arm_l = -3.5
+            arm_r = -3.5 + env * (114.0 + 10.0 * wave_osc)
+            arm_r_fwd = env * -24.0 + (1.0 - env) * (-5.0)
+            arm_r_elbow = env * (4.0 + 20.0 * wave_osc) + (1.0 - env) * 4.0
+            arm_r_elbow_fwd = env * -18.0 + (1.0 - env) * -6.0
+            arm_r_wrist = env * (18.0 * wave_osc)
+            arm_l = -3.5 + 8.0 * env
             arm_l_fwd = -5.0
-            arm_l_elbow = 5.0
-            arm_l_elbow_fwd = -6.0
-            extra_head_tilt = 7.5 * env
+            arm_l_elbow = 6.0 + 8.0 * env
+            arm_l_elbow_fwd = -8.0
+            body_jump = 0.05 * (0.5 + 0.5 * wave_osc) * env
+            extra_tilt = -2.0 * env
+            extra_head_tilt = (8.5 + 2.0 * wave_osc) * env
             body_yaw_off += -6.5 * env
         elif active_action == "jump":
             if action_u < 0.14:
@@ -449,6 +465,67 @@ class CompanionAnimator:
         self.state.arm_right_wrist_deg = arm_r_wrist
         self.state.toast_swing_deg = max(-22.0, min(22.0, self.toast_spring.step(dt, toast_target)))
         self.state.baguette_swing_deg = max(-18.0, min(18.0, self.baguette_spring.step(dt, bag_target)))
+
+        # Build humanoid skeletal pose from declarative keyframe clips + procedural/spring layers
+        if active_action is not None and active_action in ANIMATION_CLIPS:
+            clip = ANIMATION_CLIPS[active_action]
+            clip_u = (t / max(0.05, clip.duration)) % 1.0 if clip.loop else action_u
+            pose = clip.sample(clip_u)
+            if active_action == "dance" and self._loop_action != "dance":
+                env = math.sin(action_u * math.pi) ** 0.35
+                pose = SkeletonPose().blend(pose, env)
+        else:
+            pose = SkeletonPose()
+
+        if active_action != "twirl":
+            pose.add("root", rot=(0.0, 0.0 if mood == "sleepy" else math.sin(t * 0.62) * 2.4, 0.0))
+
+        sy_b = 1.0 + self.state.breath * 0.011
+        sxz_b = 1.0 - self.state.breath * 0.003
+        pose.add("chest", rot=(-self.state.breath * 0.8, 0.0, 0.0), scale=(sxz_b, sy_b, sxz_b))
+
+        if mood == "sleepy":
+            pose.add("spine", rot=(4.5, 0.0, 0.0))
+            pose.add("chest", rot=(5.5, 0.0, 0.0))
+            pose.add("head", rot=(7.0, 0.0, 0.0))
+            pose.add("rightUpperArm", rot=(-6.0, 0.0, 7.0))
+            pose.add("rightLowerArm", rot=(-4.0, 0.0, -4.0))
+            pose.add("leftUpperArm", rot=(-6.0, 0.0, -7.0))
+            pose.add("leftLowerArm", rot=(-4.0, 0.0, 4.0))
+        elif active_action is None:
+            pose.add("hips", rot=(0.0, 0.0, -idle_sway * 1.6), pos=(idle_sway * 0.06, 0.0, 0.0))
+            pose.add("spine", rot=(0.0, 0.0, idle_sway * 1.4))
+            pose.add("rightUpperArm", rot=(arm_l_fwd, 0.0, -arm_l))
+            pose.add("rightLowerArm", rot=(arm_l_elbow_fwd, 0.0, -arm_l_elbow))
+            pose.add("leftUpperArm", rot=(arm_r_fwd, 0.0, arm_r))
+            pose.add("leftLowerArm", rot=(arm_r_elbow_fwd, 0.0, arm_r_elbow))
+            pose.add("rightLowerLeg", rot=(max(0.0, idle_sway * 3.5), 0.0, 0.0))
+            pose.add("leftLowerLeg", rot=(max(0.0, -idle_sway * 3.5), 0.0, 0.0))
+
+        if self._is_dragging:
+            pose.add("rightUpperArm", rot=(0.0, 0.0, -(10.0 + math.sin(t * 9.0) * 5.0)))
+            pose.add("rightLowerArm", rot=(-10.0, 0.0, -8.0 - math.sin(t * 9.0) * 6.0))
+            pose.add("leftUpperArm", rot=(0.0, 0.0, 10.0 - math.sin(t * 9.0) * 5.0))
+            pose.add("leftLowerArm", rot=(-10.0, 0.0, 8.0 - math.sin(t * 9.0) * 6.0))
+
+        pose.add("neck", rot=(self.state.look_y * 2.8, self.state.look_x * 4.2, -self.state.head_tilt_deg * 0.25))
+        pose.add(
+            "head",
+            rot=(self.state.look_y * 4.8, self.state.look_x * 7.5, -self.state.head_tilt_deg * 0.75),
+            pos=(self.state.head_dx * 0.003, -self.state.head_dy * 0.003, 0.0),
+        )
+
+        pose.add("hips", rot=(0.0, 0.0, -self.state.body_tilt_deg * 0.55))
+        pose.add("spine", rot=(0.0, 0.0, -self.state.body_tilt_deg * 0.45))
+        pose.add("skirt", rot=(0.0, 0.0, self.state.body_tilt_deg * 0.45))
+        pose.add("rightPigtail1", rot=(math.sin(t * 1.6) * 2.0, 0.0, -self.state.pigtail_left_deg * 0.65))
+        pose.add("rightPigtail2", rot=(math.sin(t * 1.6 + 0.45) * 2.6, 0.0, -self.state.pigtail_left_deg * 0.55))
+        pose.add("leftPigtail1", rot=(math.sin(t * 1.6 + 0.5) * 2.0, 0.0, -self.state.pigtail_right_deg * 0.65))
+        pose.add("leftPigtail2", rot=(math.sin(t * 1.6 + 0.95) * 2.6, 0.0, -self.state.pigtail_right_deg * 0.55))
+        pose.add("toastBag", rot=(self.state.toast_swing_deg * 0.35, 0.0, self.state.toast_swing_deg))
+        pose.add("baguette", rot=(0.0, 0.0, self.state.baguette_swing_deg))
+        pose.add("halo", rot=(0.0, math.sin(t * 0.85) * 4.5, 0.0), pos=(0.0, -self.state.halo_bob * 0.004, 0.0))
+        self.state.pose = pose
 
         # Blush smoothly fades in/out
         blush_goal = 1.0 if mood == "happy" else (0.55 if mood == "wink" else self._blush_target)
