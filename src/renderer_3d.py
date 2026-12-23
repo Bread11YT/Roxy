@@ -46,13 +46,6 @@ GL_COLOR_BUFFER_BIT = 0x4000
 GL_DEPTH_BUFFER_BIT = 0x0100
 GL_DEPTH_TEST = 0x0B71
 GL_CULL_FACE = 0x0B44
-GL_TEXTURE_2D = 0x0DE1
-GL_TEXTURE_WRAP_S = 0x2802
-GL_TEXTURE_WRAP_T = 0x2803
-GL_CLAMP_TO_EDGE = 0x812F
-GL_TEXTURE_MIN_FILTER = 0x2801
-GL_TEXTURE_MAG_FILTER = 0x2800
-GL_LINEAR = 0x2601
 _ZERO_PTR = shiboken6.VoidPtr(0)
 
 VERT_SRC = """#version 330 core
@@ -101,10 +94,7 @@ uniform vec3 uCamPos;
 uniform vec4 uBaseColor;
 uniform float uRoughness;
 uniform float uMetallic;
-uniform vec3 uEmissive;
-uniform float uEmissiveBoost;
 uniform float uBlushBoost;
-uniform float uGlowOnly;
 
 out vec4 FragColor;
 
@@ -123,17 +113,6 @@ void main() {
         float pinkness = max(0.0, vColor.r - vColor.b);
         vec3 warm_blush = vec3(1.0, 0.34, 0.30);
         albedo = mix(albedo, warm_blush, clamp(pinkness * 2.2 * uBlushBoost, 0.0, 0.55));
-    }
-
-    vec3 em = uEmissive * uEmissiveBoost;
-    if (uGlowOnly > 0.5) {
-        float luma = dot(em, vec3(0.2126, 0.7152, 0.0722));
-        if (luma < 0.05) {
-            FragColor = vec4(0.0, 0.0, 0.0, 0.0);
-        } else {
-            FragColor = vec4(em * 0.75, 1.0);
-        }
-        return;
     }
 
     vec3 N = normalize(vNormal);
@@ -171,58 +150,11 @@ void main() {
     float rim4 = max(dot(N, L4), 0.0) * 0.45 + fresnel * max(dot(V, -L4) * 0.5 + 0.5, 0.0) * 0.60;
     lit += (diffuse_base * 0.7 + f0 * 0.6) * (C3 * rim3 + C4 * rim4);
 
-    lit += em;
     float luma = dot(lit, vec3(0.2126, 0.7152, 0.0722));
     lit = mix(lit, vec3(luma) * vec3(1.0, 0.97, 0.90), smoothstep(1.1, 3.8, luma) * 0.55);
     vec3 tone = aces_tonemap(lit);
     vec3 srgb = pow(tone, vec3(1.0 / 2.2));
     FragColor = vec4(srgb, 1.0);
-}
-"""
-
-QUAD_VERT_SRC = """#version 330 core
-layout(location = 0) in vec2 aPos;
-out vec2 vUv;
-void main() {
-    vUv = aPos * 0.5 + 0.5;
-    gl_Position = vec4(aPos, 0.0, 1.0);
-}
-"""
-
-BLUR_FRAG_SRC = """#version 330 core
-in vec2 vUv;
-uniform sampler2D uTex;
-uniform vec2 uDir;
-out vec4 FragColor;
-
-void main() {
-    float weights[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
-    vec3 col = texture(uTex, vUv).rgb * weights[0];
-    for (int i = 1; i < 5; ++i) {
-        vec2 off = uDir * float(i);
-        col += texture(uTex, vUv + off).rgb * weights[i];
-        col += texture(uTex, vUv - off).rgb * weights[i];
-    }
-    FragColor = vec4(col, 1.0);
-}
-"""
-
-COMPOSITE_FRAG_SRC = """#version 330 core
-in vec2 vUv;
-uniform sampler2D uSceneTex;
-uniform sampler2D uBloomTex;
-uniform float uBloomStrength;
-out vec4 FragColor;
-
-void main() {
-    vec4 scene = texture(uSceneTex, vUv);
-    vec3 bloom = texture(uBloomTex, vUv).rgb * uBloomStrength;
-    vec3 bloom_srgb = pow(clamp(bloom, 0.0, 1.0), vec3(1.0 / 2.2));
-    float bloom_a = max(bloom_srgb.r, max(bloom_srgb.g, bloom_srgb.b)) * 0.50;
-    float out_a = clamp(scene.a + bloom_a * (1.0 - scene.a), 0.0, 1.0);
-    // Output valid premultiplied RGBA matching Format_ARGB32_Premultiplied
-    vec3 out_rgb = scene.rgb * scene.a + bloom_srgb * 0.50 * (1.0 - scene.a * 0.45);
-    FragColor = vec4(clamp(out_rgb, vec3(0.0), vec3(out_a)), out_a);
 }
 """
 
@@ -248,8 +180,6 @@ class _MaterialData:
     base_color: tuple[float, float, float, float]
     roughness: float
     metallic: float
-    emissive: tuple[float, float, float]
-    is_emissive: bool
 
 
 @dataclass
@@ -314,18 +244,11 @@ class Character3DRenderer:
 
         self._gl = QOpenGLFunctions_3_3_Core()
         self._prog_main: QOpenGLShaderProgram | None = None
-        self._prog_blur: QOpenGLShaderProgram | None = None
-        self._prog_comp: QOpenGLShaderProgram | None = None
-        self._quad_vao: QOpenGLVertexArrayObject | None = None
-        self._quad_vbo: QOpenGLBuffer | None = None
         self._u_joints: list[int] = []
 
         self._fbo_size: tuple[int, int] = (0, 0)
         self._fbo_msaa: QOpenGLFramebufferObject | None = None
         self._fbo_scene: QOpenGLFramebufferObject | None = None
-        self._fbo_glow_a: QOpenGLFramebufferObject | None = None
-        self._fbo_glow_b: QOpenGLFramebufferObject | None = None
-        self._fbo_out: QOpenGLFramebufferObject | None = None
 
         self._last_vp = QMatrix4x4()
         self._last_body_mat = QMatrix4x4()
@@ -348,8 +271,6 @@ class Character3DRenderer:
                     base_color=mat.base_color,
                     roughness=mat.roughness,
                     metallic=mat.metallic,
-                    emissive=mat.emissive,
-                    is_emissive=mat.is_emissive,
                 )
             )
 
@@ -435,20 +356,16 @@ class Character3DRenderer:
         for mat in gltf.get("materials", []):
             pbr = mat.get("pbrMetallicRoughness", {})
             bc = pbr.get("baseColorFactor", [1.0, 1.0, 1.0, 1.0])
-            em = mat.get("emissiveFactor", [0.0, 0.0, 0.0])
-            is_em = any(v > 0.01 for v in em)
             self._materials.append(
                 _MaterialData(
                     name=mat.get("name", ""),
                     base_color=(float(bc[0]), float(bc[1]), float(bc[2]), float(bc[3])),
                     roughness=float(pbr.get("roughnessFactor", 0.5)),
                     metallic=float(pbr.get("metallicFactor", 0.0)),
-                    emissive=(float(em[0]), float(em[1]), float(em[2])),
-                    is_emissive=is_em,
                 )
             )
         if not self._materials:
-            self._materials.append(_MaterialData("default", (1, 1, 1, 1), 0.5, 0.0, (0, 0, 0), False))
+            self._materials.append(_MaterialData("default", (1, 1, 1, 1), 0.5, 0.0))
 
         arm_left_mesh_idx: int | None = None
         arm_right_mesh_idx: int | None = None
@@ -594,8 +511,6 @@ class Character3DRenderer:
                 raise RuntimeError("Failed to initialize OpenGL 3.3 Core functions")
 
             self._prog_main = self._compile_prog(VERT_SRC, FRAG_SRC)
-            self._prog_blur = self._compile_prog(QUAD_VERT_SRC, BLUR_FRAG_SRC)
-            self._prog_comp = self._compile_prog(QUAD_VERT_SRC, COMPOSITE_FRAG_SRC)
 
             self._u_main = {
                 n: self._prog_main.uniformLocation(n)
@@ -608,34 +523,12 @@ class Character3DRenderer:
                     "uBaseColor",
                     "uRoughness",
                     "uMetallic",
-                    "uEmissive",
-                    "uEmissiveBoost",
                     "uBlushBoost",
-                    "uGlowOnly",
                 )
             }
             self._u_joints = [
                 self._prog_main.uniformLocation(f"uJoints[{i}]") for i in range(MAX_BONES)
             ]
-            self._u_blur = {n: self._prog_blur.uniformLocation(n) for n in ("uTex", "uDir")}
-            self._u_comp = {
-                n: self._prog_comp.uniformLocation(n)
-                for n in ("uSceneTex", "uBloomTex", "uBloomStrength")
-            }
-
-            quad_verts = np.array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1], dtype=np.float32)
-            self._quad_vao = QOpenGLVertexArrayObject()
-            self._quad_vao.create()
-            self._quad_vao.bind()
-            self._quad_vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
-            self._quad_vbo.create()
-            self._quad_vbo.bind()
-            qb = quad_verts.tobytes()
-            self._quad_vbo.allocate(qb, len(qb))
-            self._prog_blur.bind()
-            self._prog_blur.enableAttributeArray(0)
-            self._prog_blur.setAttributeBuffer(0, GL_FLOAT, 0, 2, 8)
-            self._quad_vao.release()
 
             stride = 18 * 4  # pos(3) + norm(3) + col(4) + joints(4) + weights(4)
             self._prog_main.bind()
@@ -686,7 +579,7 @@ class Character3DRenderer:
     def _ensure_fbos(self, w: int, h: int) -> None:
         if self._fbo_size == (w, h) and self._fbo_msaa is not None:
             return
-        for attr in ("_fbo_msaa", "_fbo_scene", "_fbo_glow_a", "_fbo_glow_b", "_fbo_out"):
+        for attr in ("_fbo_msaa", "_fbo_scene"):
             old = getattr(self, attr)
             if old is not None:
                 del old
@@ -701,12 +594,6 @@ class Character3DRenderer:
         plain_fmt.setAttachment(QOpenGLFramebufferObject.Attachment.NoAttachment)
         plain_fmt.setSamples(0)
         self._fbo_scene = QOpenGLFramebufferObject(w, h, plain_fmt)
-        self._fbo_out = QOpenGLFramebufferObject(w, h, plain_fmt)
-
-        gw = max(32, w // 3)
-        gh = max(32, h // 3)
-        self._fbo_glow_a = QOpenGLFramebufferObject(gw, gh, plain_fmt)
-        self._fbo_glow_b = QOpenGLFramebufferObject(gw, gh, plain_fmt)
         self._fbo_size = (w, h)
 
     @staticmethod
@@ -807,33 +694,18 @@ class Character3DRenderer:
     def _draw_prim_list(
         self,
         prims: list[_PrimitiveGPU],
-        state: RigState,
         blush_boost: float,
-        glow_only: bool,
     ) -> None:
         um = self._u_main
         self._gl.glUniform1f(um["uBlushBoost"], float(blush_boost))
 
         for prim in prims:
             mat = self._materials[prim.material_idx]
-            if glow_only and not mat.is_emissive:
-                continue
             self._prog_main.setUniformValue(
                 um["uBaseColor"], mat.base_color[0], mat.base_color[1], mat.base_color[2], mat.base_color[3]
             )
             self._gl.glUniform1f(um["uRoughness"], float(mat.roughness))
             self._gl.glUniform1f(um["uMetallic"], float(mat.metallic))
-            self._prog_main.setUniformValue(um["uEmissive"], mat.emissive[0], mat.emissive[1], mat.emissive[2])
-            boost = 0.0
-            if mat.is_emissive:
-                if "Halo" in mat.name:
-                    boost = 2.8 + 1.1 * state.halo_glow
-                elif "Filament" in mat.name:
-                    boost = 2.5
-                else:
-                    boost = 1.8
-            self._gl.glUniform1f(um["uEmissiveBoost"], float(boost))
-
             prim.vao.bind()
             self._gl.glDrawElements(GL_TRIANGLES, prim.index_count, GL_UNSIGNED_INT, _ZERO_PTR)
             prim.vao.release()
@@ -843,7 +715,6 @@ class Character3DRenderer:
         node_idx: int,
         parent_mat: QMatrix4x4,
         state: RigState,
-        glow_only: bool,
     ) -> None:
         node = self._nodes[node_idx]
         if node.name in _SKINNED_NODE_NAMES:
@@ -858,10 +729,10 @@ class Character3DRenderer:
             self._prog_main.setUniformValue(um["uModel"], world_mat)
             self._prog_main.setUniformValue(um["uNormalMat"], world_mat.normalMatrix())
             prims = self._mesh_primitives.get(node.mesh_idx, [])
-            self._draw_prim_list(prims, state, blush_boost=0.0, glow_only=glow_only)
+            self._draw_prim_list(prims, blush_boost=0.0)
 
         for child_idx in node.children:
-            self._draw_facial_recursive(child_idx, world_mat, state, glow_only)
+            self._draw_facial_recursive(child_idx, world_mat, state)
 
     def _draw_character(
         self,
@@ -869,7 +740,6 @@ class Character3DRenderer:
         q_skin_mats: list[QMatrix4x4],
         head_world_mat: QMatrix4x4,
         state: RigState,
-        glow_only: bool,
     ) -> None:
         um = self._u_main
         self._gl.glUniform1f(um["uUseSkinning"], 1.0)
@@ -881,19 +751,19 @@ class Character3DRenderer:
 
         for node_name, mesh_idx in self._skinned_meshes:
             blush = state.blush_alpha if node_name == "Roxy" else 0.0
-            self._draw_prim_list(self._mesh_primitives.get(mesh_idx, []), state, blush, glow_only)
+            self._draw_prim_list(self._mesh_primitives.get(mesh_idx, []), blush)
 
         left_closed = state.mood in ("happy", "sleepy") or state.blink >= 0.72
         right_closed = state.mood in ("happy", "sleepy", "wink") or state.blink >= 0.72
         for side_key, is_closed in (("left", left_closed), ("right", right_closed)):
             if not is_closed:
-                self._draw_prim_list(self._eye_open_prims[side_key], state, 0.0, glow_only)
+                self._draw_prim_list(self._eye_open_prims[side_key], 0.0)
 
         if self._facial_root_idx is not None:
             self._gl.glUniform1f(um["uUseSkinning"], 0.0)
             head_mat = root_mat * head_world_mat
             for ch in self._nodes[self._facial_root_idx].children:
-                self._draw_facial_recursive(ch, head_mat, state, glow_only)
+                self._draw_facial_recursive(ch, head_mat, state)
 
     def render_image(self, state: RigState, width: int, height: int, yaw_deg: float, time_sec: float) -> QImage:
         """Render animated 3D model into an RGBA QImage of exact pixel size (width x height)."""
@@ -906,8 +776,6 @@ class Character3DRenderer:
             self._ensure_fbos(w, h)
             gl = self._gl
             um = self._u_main
-            ub = self._u_blur
-            uc = self._u_comp
 
             cam_pos = QVector3D(0.0, 3.26, 18.8)
             target = QVector3D(0.0, 3.22, 0.0)
@@ -941,7 +809,7 @@ class Character3DRenderer:
             self._last_toast_mat = root_mat * q_skin_mats[toast_idx]
             self._last_bag_mat = root_mat * q_skin_mats[bag_idx]
 
-            # 1. Main MSAA 3D pass
+            # Render with MSAA and resolve directly into the transparent scene.
             self._fbo_msaa.bind()
             gl.glViewport(0, 0, w, h)
             gl.glClearColor(0.0, 0.0, 0.0, 0.0)
@@ -952,8 +820,7 @@ class Character3DRenderer:
             self._prog_main.bind()
             self._prog_main.setUniformValue(um["uViewProj"], vp)
             self._prog_main.setUniformValue(um["uCamPos"], cam_pos)
-            gl.glUniform1f(um["uGlowOnly"], 0.0)
-            self._draw_character(root_mat, q_skin_mats, head_world, state, glow_only=False)
+            self._draw_character(root_mat, q_skin_mats, head_world, state)
             self._fbo_msaa.release()
 
             QOpenGLFramebufferObject.blitFramebuffer(
@@ -963,69 +830,7 @@ class Character3DRenderer:
                 QRect(0, 0, w, h),
             )
 
-            # 2. Emissive glow pass + separable blur
-            gw, gh = self._fbo_glow_a.width(), self._fbo_glow_a.height()
-            self._fbo_glow_a.bind()
-            gl.glViewport(0, 0, gw, gh)
-            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
-            gl.glClear(GL_COLOR_BUFFER_BIT)
-            gl.glDisable(GL_DEPTH_TEST)
-
-            self._prog_main.bind()
-            self._prog_main.setUniformValue(um["uViewProj"], vp)
-            self._prog_main.setUniformValue(um["uCamPos"], cam_pos)
-            gl.glUniform1f(um["uGlowOnly"], 1.0)
-            self._draw_character(root_mat, q_skin_mats, head_world, state, glow_only=True)
-            self._fbo_glow_a.release()
-
-            self._quad_vao.bind()
-            self._prog_blur.bind()
-            self._prog_blur.setUniformValue(ub["uTex"], 0)
-
-            self._fbo_glow_b.bind()
-            gl.glActiveTexture(0x84C0)
-            gl.glBindTexture(GL_TEXTURE_2D, self._fbo_glow_a.texture())
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-            self._prog_blur.setUniformValue(ub["uDir"], 1.8 / gw, 0.0)
-            gl.glDrawArrays(GL_TRIANGLES, 0, 6)
-            self._fbo_glow_b.release()
-
-            self._fbo_glow_a.bind()
-            gl.glBindTexture(GL_TEXTURE_2D, self._fbo_glow_b.texture())
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-            self._prog_blur.setUniformValue(ub["uDir"], 0.0, 1.8 / gh)
-            gl.glDrawArrays(GL_TRIANGLES, 0, 6)
-            self._fbo_glow_a.release()
-
-            # 3. Composite scene + bloom
-            self._fbo_out.bind()
-            gl.glViewport(0, 0, w, h)
-            gl.glClearColor(0.0, 0.0, 0.0, 0.0)
-            gl.glClear(GL_COLOR_BUFFER_BIT)
-            self._prog_comp.bind()
-            gl.glActiveTexture(0x84C0)
-            gl.glBindTexture(GL_TEXTURE_2D, self._fbo_scene.texture())
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-            gl.glActiveTexture(0x84C1)
-            gl.glBindTexture(GL_TEXTURE_2D, self._fbo_glow_a.texture())
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-            self._prog_comp.setUniformValue(uc["uSceneTex"], 0)
-            self._prog_comp.setUniformValue(uc["uBloomTex"], 1)
-            gl.glUniform1f(uc["uBloomStrength"], float(0.75 + 0.25 * state.halo_glow))
-            gl.glDrawArrays(GL_TRIANGLES, 0, 6)
-            self._quad_vao.release()
-
-            img = self._fbo_out.toImage(True)
-            self._fbo_out.release()
-            return img
+            return self._fbo_scene.toImage(True)
         finally:
             self._ctx.doneCurrent()
 
@@ -1156,7 +961,7 @@ class Character3DRenderer:
         if not self._ctx.makeCurrent(self._surface):
             return
         try:
-            for attr in ("_fbo_msaa", "_fbo_scene", "_fbo_glow_a", "_fbo_glow_b", "_fbo_out"):
+            for attr in ("_fbo_msaa", "_fbo_scene"):
                 obj = getattr(self, attr)
                 if obj is not None:
                     del obj
@@ -1168,9 +973,5 @@ class Character3DRenderer:
                     p.ibo.destroy()
             self._mesh_primitives.clear()
             self._eye_open_prims = {"left": [], "right": []}
-            if self._quad_vao is not None:
-                self._quad_vao.destroy()
-            if self._quad_vbo is not None:
-                self._quad_vbo.destroy()
         finally:
             self._ctx.doneCurrent()

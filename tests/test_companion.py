@@ -240,6 +240,9 @@ class CompanionTests(unittest.TestCase):
             # Verify full blink actually hides sclera/iris and differs from open eyes
             st_open = CompanionAnimator().state
             img_open = r.render_image(st_open, 420, 560, -10.5, 0.0)
+            st_open.halo_glow = 1.0
+            self.assertEqual(img_open, r.render_image(st_open, 420, 560, -10.5, 0.0))
+            self.assertEqual(img_open.pixelColor(0, 0).alpha(), 0)
             st_blink = CompanionAnimator().state
             st_blink.blink = 1.0
             img_blink = r.render_image(st_blink, 420, 560, -10.5, 0.0)
