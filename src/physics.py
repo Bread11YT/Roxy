@@ -93,7 +93,7 @@ class CompanionAnimator:
 
         self._next_blink_t: float = 2.6
         self._blink_timer: float = -1.0
-        self._blink_duration: float = 0.17
+        self._blink_duration: float = 0.22
         self._double_blink_queued: bool = False
 
         self._forced_mood: str = "auto"

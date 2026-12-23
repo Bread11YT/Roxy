@@ -219,6 +219,24 @@ class CompanionTests(unittest.TestCase):
             out_path = SCRATCH_DIR / "qt_render_3d_verify.png"
             self.assertTrue(sheet.save(str(out_path)))
             self.assertEqual(r.hit_zone(QPointF(432, 180)), "head")
+
+            # Verify full blink actually hides sclera/iris and differs from open eyes
+            st_open = CompanionAnimator().state
+            img_open = r.render_image(st_open, 420, 560, -10.5, 0.0)
+            st_blink = CompanionAnimator().state
+            st_blink.blink = 1.0
+            img_blink = r.render_image(st_blink, 420, 560, -10.5, 0.0)
+            eye_pt = r.eye_center_canvas()
+            ex = int(round(eye_pt.x() * 420 / r.canvas_w))
+            ey = int(round(eye_pt.y() * 560 / r.canvas_h))
+            changed = 0
+            for yy in range(ey - 10, ey + 10):
+                for xx in range(ex - 24, ex + 24):
+                    c1 = QColor.fromRgba(img_open.pixel(xx, yy))
+                    c2 = QColor.fromRgba(img_blink.pixel(xx, yy))
+                    if abs(c1.red() - c2.red()) + abs(c1.green() - c2.green()) + abs(c1.blue() - c2.blue()) > 40:
+                        changed += 1
+            self.assertGreater(changed, 100)
         finally:
             r.cleanup()
 

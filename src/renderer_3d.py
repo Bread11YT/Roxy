@@ -260,6 +260,8 @@ class Character3DRenderer:
         self._node_by_name: dict[str, int] = {}
         self._mesh_primitives: dict[int, list[_PrimitiveGPU]] = {}
         self._raw_meshes: list[list[tuple[np.ndarray, np.ndarray, int]]] = []
+        self._eye_open_raw: dict[str, list[tuple[np.ndarray, np.ndarray, int]]] = {"left": [], "right": []}
+        self._eye_open_prims: dict[str, list[_PrimitiveGPU]] = {"left": [], "right": []}
 
         self._load_glb(model_path)
 
@@ -350,7 +352,25 @@ class Character3DRenderer:
         if not self._materials:
             self._materials.append(_MaterialData("default", (1, 1, 1, 1), 0.5, 0.0, (0, 0, 0), False))
 
-        for mesh in gltf.get("meshes", []):
+        head_mesh_idx: int | None = None
+        for idx, node in enumerate(gltf.get("nodes", [])):
+            t = node.get("translation", [0.0, 0.0, 0.0])
+            nd = _NodeData(
+                name=node.get("name", f"node_{idx}"),
+                translation=(float(t[0]), float(t[1]), float(t[2])),
+                children=list(node.get("children", [])),
+                mesh_idx=node.get("mesh"),
+            )
+            self._nodes.append(nd)
+            self._node_by_name[nd.name] = idx
+            if nd.name == "head_mesh" and nd.mesh_idx is not None:
+                head_mesh_idx = nd.mesh_idx
+
+        scenes = gltf.get("scenes", [])
+        scene_idx = gltf.get("scene", 0)
+        self._root_nodes = list(scenes[scene_idx].get("nodes", [])) if scenes else [0]
+
+        for mesh_idx, mesh in enumerate(gltf.get("meshes", [])):
             prims = []
             for p in mesh.get("primitives", []):
                 attrs = p["attributes"]
@@ -382,23 +402,20 @@ class Character3DRenderer:
                 else:
                     indices = np.arange(n_verts, dtype=np.uint32)
                 mat_idx = int(p.get("material", 0))
+                mat_name = self._materials[mat_idx].name if mat_idx < len(self._materials) else ""
+
+                # Split open-eye sclera & lashes out of head_mesh so they hide cleanly when eyes close
+                if mesh_idx == head_mesh_idx and mat_name in ("Porcelain", "Espresso"):
+                    tris = indices.reshape(-1, 3)
+                    tri_x = pos[tris, 0].mean(axis=1)
+                    for side_key, tri_mask in (("left", tri_x < 0.0), ("right", tri_x >= 0.0)):
+                        side_tris = tris[tri_mask]
+                        if len(side_tris):
+                            self._eye_open_raw[side_key].append((interleaved, side_tris.ravel(), mat_idx))
+                    continue
+
                 prims.append((interleaved, indices, mat_idx))
             self._raw_meshes.append(prims)
-
-        for idx, node in enumerate(gltf.get("nodes", [])):
-            t = node.get("translation", [0.0, 0.0, 0.0])
-            nd = _NodeData(
-                name=node.get("name", f"node_{idx}"),
-                translation=(float(t[0]), float(t[1]), float(t[2])),
-                children=list(node.get("children", [])),
-                mesh_idx=node.get("mesh"),
-            )
-            self._nodes.append(nd)
-            self._node_by_name[nd.name] = idx
-
-        scenes = gltf.get("scenes", [])
-        scene_idx = gltf.get("scene", 0)
-        self._root_nodes = list(scenes[scene_idx].get("nodes", [])) if scenes else [0]
 
     def _compile_prog(self, vsrc: str, fsrc: str) -> QOpenGLShaderProgram:
         prog = QOpenGLShaderProgram()
@@ -464,9 +481,10 @@ class Character3DRenderer:
             # Upload all mesh primitives to GPU
             stride = 10 * 4  # pos(3) + norm(3) + col(4)
             self._prog_main.bind()
-            for m_idx, prims in enumerate(self._raw_meshes):
+
+            def _upload_prims(raw_prims: list[tuple[np.ndarray, np.ndarray, int]]) -> list[_PrimitiveGPU]:
                 gpu_prims: list[_PrimitiveGPU] = []
-                for interleaved, indices, mat_idx in prims:
+                for interleaved, indices, mat_idx in raw_prims:
                     vao = QOpenGLVertexArrayObject()
                     vao.create()
                     vao.bind()
@@ -492,7 +510,13 @@ class Character3DRenderer:
 
                     vao.release()
                     gpu_prims.append(_PrimitiveGPU(vao, vbo, ibo, len(indices), mat_idx))
-                self._mesh_primitives[m_idx] = gpu_prims
+                return gpu_prims
+
+            for m_idx, prims in enumerate(self._raw_meshes):
+                self._mesh_primitives[m_idx] = _upload_prims(prims)
+            for side_key, raw_prims in self._eye_open_raw.items():
+                self._eye_open_prims[side_key] = _upload_prims(raw_prims)
+                raw_prims.clear()
             self._raw_meshes.clear()
         finally:
             self._ctx.doneCurrent()
@@ -565,26 +589,31 @@ class Character3DRenderer:
             mat.translate(0.0, -state.halo_bob * 0.004, 0.0)
             mat.rotate(math.sin(t * 0.85) * 4.5, 0.0, 1.0, 0.0)
         elif name in ("part_iris_left", "part_iris_right"):
-            if mood in ("happy", "sleepy") or (mood == "wink" and name == "part_iris_right"):
+            if mood in ("happy", "sleepy") or (mood == "wink" and name == "part_iris_right") or state.blink >= 0.72:
                 visible = False
             else:
-                mat.translate(state.look_x * 0.015, -state.look_y * 0.014, 0.004)
+                mat.translate(state.look_x * 0.015, -state.look_y * 0.014, 0.0)
                 if mood == "surprised":
                     mat.scale(0.86, 0.86, 1.0)
         elif name == "part_eyelid_left":
-            amt = 0.0 if mood == "happy" else (0.94 if mood == "sleepy" else state.blink)
+            amt = 0.0 if mood == "happy" else (1.0 if mood == "sleepy" else state.blink)
             if amt <= 0.02:
                 visible = False
             else:
-                mat.scale(1.0, amt, 1.0)
+                mat.translate(0.0, 0.0, 0.018)
+                mat.scale(1.04, amt, 1.0)
         elif name == "part_eyelid_right":
-            amt = 0.0 if mood == "happy" else (1.0 if mood == "wink" else (0.94 if mood == "sleepy" else state.blink))
+            amt = 0.0 if mood == "happy" else (1.0 if mood in ("wink", "sleepy") else state.blink)
             if amt <= 0.02:
                 visible = False
             else:
-                mat.scale(1.0, amt, 1.0)
+                mat.translate(0.0, 0.0, 0.018)
+                mat.scale(1.04, amt, 1.0)
         elif name in ("part_eye_happy_left", "part_eye_happy_right"):
             visible = mood == "happy"
+            if visible:
+                mat.translate(0.0, 0.0, 0.016)
+                mat.scale(1.04, 1.0, 1.0)
         elif name == "part_mouth_open":
             if state.mouth in ("neutral", "sleepy"):
                 visible = False
@@ -615,6 +644,29 @@ class Character3DRenderer:
             self._last_body_mat = world_mat
         elif node.name == "part_head":
             self._last_head_mat = world_mat
+            um = self._u_main
+            self._prog_main.setUniformValue(um["uModel"], world_mat)
+            self._prog_main.setUniformValue(um["uNormalMat"], world_mat.normalMatrix())
+            self._prog_main.setUniformValue(um["uBlushBoost"], 0.0)
+            left_closed = state.mood in ("happy", "sleepy") or state.blink >= 0.72
+            right_closed = state.mood in ("happy", "sleepy", "wink") or state.blink >= 0.72
+            for side_key, is_closed in (("left", left_closed), ("right", right_closed)):
+                if is_closed:
+                    continue
+                for prim in self._eye_open_prims[side_key]:
+                    mat = self._materials[prim.material_idx]
+                    if glow_only and not mat.is_emissive:
+                        continue
+                    self._prog_main.setUniformValue(
+                        um["uBaseColor"], mat.base_color[0], mat.base_color[1], mat.base_color[2], mat.base_color[3]
+                    )
+                    self._prog_main.setUniformValue(um["uRoughness"], mat.roughness)
+                    self._prog_main.setUniformValue(um["uMetallic"], mat.metallic)
+                    self._prog_main.setUniformValue(um["uEmissive"], mat.emissive[0], mat.emissive[1], mat.emissive[2])
+                    self._prog_main.setUniformValue(um["uEmissiveBoost"], 0.0)
+                    prim.vao.bind()
+                    self._gl.glDrawElements(GL_TRIANGLES, prim.index_count, GL_UNSIGNED_INT, _ZERO_PTR)
+                    prim.vao.release()
 
         if node.mesh_idx is not None:
             prims = self._mesh_primitives.get(node.mesh_idx, ())
@@ -884,12 +936,13 @@ class Character3DRenderer:
                 if obj is not None:
                     del obj
                     setattr(self, attr, None)
-            for prims in self._mesh_primitives.values():
+            for prims in list(self._mesh_primitives.values()) + list(self._eye_open_prims.values()):
                 for p in prims:
                     p.vao.destroy()
                     p.vbo.destroy()
                     p.ibo.destroy()
             self._mesh_primitives.clear()
+            self._eye_open_prims = {"left": [], "right": []}
             if self._quad_vao is not None:
                 self._quad_vao.destroy()
             if self._quad_vbo is not None:
