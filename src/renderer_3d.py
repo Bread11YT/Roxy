@@ -1,4 +1,4 @@
-"""60 FPS OpenGL 3.3 Core renderer for the humanoid-rigged 3D Roxy GLB model."""
+"""60 FPS OpenGL 3.3 Core renderer for the humanoid-rigged 3D Roxy model."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ from PySide6.QtOpenGL import (
 )
 
 from .config import MODEL_3D_PATH
+from .fbx_loader import load_fbx_model
 from .physics import Particle, RigState
 from .skeleton import MAX_BONES, Skeleton, SkeletonPose, compute_mesh_skinning
 
@@ -65,7 +66,7 @@ uniform mat4 uModel;
 uniform mat4 uViewProj;
 uniform mat3 uNormalMat;
 uniform float uUseSkinning;
-uniform mat4 uJoints[32];
+uniform mat4 uJoints[56];
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -269,7 +270,7 @@ class _NodeData:
 
 
 class Character3DRenderer:
-    """Loads roxy_v2.glb, builds a standard humanoid skeleton, and renders 60 FPS via OpenGL."""
+    """Loads the rigged 3D Roxy model (FBX/GLB), builds its humanoid skeleton, and renders 60 FPS via OpenGL."""
 
     canvas_w: int = 864
     canvas_h: int = 1152
@@ -291,7 +292,10 @@ class Character3DRenderer:
         self._skinned_meshes: list[tuple[str, int]] = []
         self._facial_root_idx: int | None = None
 
-        self._load_glb(model_path)
+        if model_path.suffix.lower() == ".fbx":
+            self._load_fbx(model_path)
+        else:
+            self._load_glb(model_path)
 
         fmt = QSurfaceFormat()
         fmt.setVersion(3, 3)
@@ -332,6 +336,69 @@ class Character3DRenderer:
         self._last_render_size = (self.canvas_w, self.canvas_h)
 
         self._init_gl()
+
+    def _load_fbx(self, path: Path) -> None:
+        loaded = load_fbx_model(path)
+        self.skeleton = Skeleton(loaded.bone_specs)
+
+        for mat in loaded.materials:
+            self._materials.append(
+                _MaterialData(
+                    name=mat.name,
+                    base_color=mat.base_color,
+                    roughness=mat.roughness,
+                    metallic=mat.metallic,
+                    emissive=mat.emissive,
+                    is_emissive=mat.is_emissive,
+                )
+            )
+
+        def _pack_prims(prims) -> list[tuple[np.ndarray, np.ndarray, int]]:
+            packed: list[tuple[np.ndarray, np.ndarray, int]] = []
+            for p in prims:
+                interleaved = np.hstack([p.pos, p.norm, p.col, p.joints, p.weights]).astype(np.float32)
+                packed.append((interleaved, p.indices, p.material_idx))
+            return packed
+
+        non_face_prims = [p for p in loaded.body_primitives if not p.is_face]
+        face_prims = [p for p in loaded.body_primitives if p.is_face]
+
+        self._raw_meshes.append(_pack_prims(non_face_prims))
+        self._skinned_meshes.append(("body_mesh", 0))
+        self._raw_meshes.append(_pack_prims(face_prims))
+        self._skinned_meshes.append(("Roxy", 1))
+
+        for side_key in ("left", "right"):
+            self._eye_open_raw[side_key] = _pack_prims(loaded.eye_open_primitives.get(side_key, []))
+
+        head_idx = len(self._nodes)
+        head_child_indices: list[int] = []
+        for pname, fpart in loaded.facial_parts.items():
+            mesh_idx = len(self._raw_meshes)
+            self._raw_meshes.append(_pack_prims(fpart.primitives))
+            node_idx = len(self._nodes)
+            self._nodes.append(
+                _NodeData(
+                    name=pname,
+                    translation=fpart.pivot_rel_head,
+                    children=[],
+                    mesh_idx=mesh_idx,
+                )
+            )
+            self._node_by_name[pname] = node_idx
+            head_child_indices.append(node_idx)
+
+        self._nodes.append(
+            _NodeData(
+                name="part_head",
+                translation=self.skeleton.by_name["head"].head_pos,
+                children=head_child_indices,
+                mesh_idx=None,
+            )
+        )
+        self._node_by_name["part_head"] = head_idx + len(head_child_indices)
+        self._facial_root_idx = self._node_by_name["part_head"]
+        self._root_nodes = [self._facial_root_idx]
 
     def _load_glb(self, path: Path) -> None:
         raw = path.read_bytes()
@@ -649,7 +716,18 @@ class Character3DRenderer:
     def _resolve_pose(self, state: RigState, t: float) -> SkeletonPose:
         """Return `state.pose` or synthesize a humanoid pose from legacy `RigState` scalars."""
         if state.pose is not None and state.pose.bones:
-            return state.pose
+            pose = state.pose
+            min_thigh_rx = min(pose.get("leftUpperLeg").rot[0], pose.get("rightUpperLeg").rot[0])
+            if min_thigh_rx < -3.0 and "skirt" not in pose.bones:
+                out = SkeletonPose(bones=dict(pose.bones))
+                flare = min(0.18, abs(min_thigh_rx) * 0.003)
+                out.set(
+                    "skirt",
+                    rot=(min_thigh_rx * 0.78, 0.0, 0.0),
+                    scale=(1.0 + flare, 1.0, 1.0 + flare),
+                )
+                return out
+            return pose
 
         pose = SkeletonPose()
         pose.set(
@@ -961,15 +1039,15 @@ class Character3DRenderer:
         return self._project_to_canvas(QVector3D(0.0, 1.32, 0.15), self._last_head_mat)
 
     def eye_center_canvas(self) -> QPointF:
-        return self._project_to_canvas(QVector3D(0.0, 0.30, 0.30), self._last_head_mat)
+        return self._project_to_canvas(QVector3D(0.0, 0.28, 0.35), self._last_head_mat)
 
     def hit_zone(self, canvas_pt: QPointF) -> str:
         """Identify which 3D body part lies closest to the clicked canvas coordinate."""
-        head_c = self._project_to_canvas(QVector3D(0.0, 0.42, 0.05), self._last_head_mat)
-        hp_l = self._project_to_canvas(QVector3D(-0.48, 0.28, 0.0), self._last_head_mat)
-        hp_r = self._project_to_canvas(QVector3D(0.48, 0.28, 0.0), self._last_head_mat)
-        toast_c = self._project_to_canvas(QVector3D(-0.65, 3.25, 0.45), self._last_toast_mat)
-        bag_c = self._project_to_canvas(QVector3D(0.68, 3.05, 0.35), self._last_bag_mat)
+        head_c = self._project_to_canvas(QVector3D(0.0, 0.38, 0.05), self._last_head_mat)
+        hp_l = self._project_to_canvas(QVector3D(-0.45, 0.26, 0.05), self._last_head_mat)
+        hp_r = self._project_to_canvas(QVector3D(0.45, 0.26, 0.05), self._last_head_mat)
+        toast_c = self._project_to_canvas(QVector3D(-0.68, 3.25, 0.68), self._last_toast_mat)
+        bag_c = self._project_to_canvas(QVector3D(0.64, 3.05, 0.45), self._last_bag_mat)
 
         def dist(a: QPointF, b: QPointF) -> float:
             return math.hypot(a.x() - b.x(), a.y() - b.y())

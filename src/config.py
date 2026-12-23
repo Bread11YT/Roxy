@@ -17,7 +17,9 @@ else:
 ASSETS_DIR = BASE_DIR / "assets"
 LAYERS_DIR = ASSETS_DIR / "layers"
 RIG_CONFIG_PATH = ASSETS_DIR / "rig.json"
-MODEL_3D_PATH = ASSETS_DIR / "models" / "roxy_v2.glb"
+_FBX_IN_ASSETS = ASSETS_DIR / "models" / "Roxy_Rigged2.fbx"
+_FBX_IN_MODEL = BASE_DIR / "model-scrap-v2" / "Roxy_Rigged2.fbx"
+MODEL_3D_PATH = _FBX_IN_MODEL if _FBX_IN_MODEL.exists() else _FBX_IN_ASSETS
 SETTINGS_PATH = APP_DIR / "settings.json"
 
 

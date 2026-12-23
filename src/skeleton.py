@@ -14,46 +14,50 @@ import numpy as np
 
 from .config import ASSETS_DIR
 
-MAX_BONES = 32
+MAX_BONES = 56
 
-# Standard VRM 1.0 Humanoid bone hierarchy + Roxy secondary bones in GLTF Y-up space (+Z forward).
+# Standard VRM 1.0 Humanoid bone hierarchy + Roxy_Rigged2.fbx skeleton + secondary bones in Y-up space (+Z forward).
 # Anatomical convention: +X = character's Left (viewer's right), -X = character's Right (viewer's left).
 # Tuple format: (bone_name, parent_name, head_world_pos, tail_world_pos)
 ROXY_HUMANOID_BONES: tuple[
     tuple[str, str | None, tuple[float, float, float], tuple[float, float, float]], ...
 ] = (
     ("root", None, (0.0, 0.0, 0.0), (0.0, 0.55, 0.0)),
-    ("hips", "root", (0.0, 3.32, 0.0), (0.0, 3.60, 0.0)),
-    ("spine", "hips", (0.0, 3.60, 0.0), (0.0, 4.18, 0.0)),
-    ("chest", "spine", (0.0, 4.18, 0.0), (0.0, 4.74, 0.02)),
-    ("neck", "chest", (0.0, 4.74, 0.02), (0.0, 5.02, 0.05)),
-    ("head", "neck", (0.0, 5.02, 0.05), (0.0, 5.75, 0.05)),
+    ("hips", "root", (0.0, 3.30, 0.0), (0.0, 3.63, 0.0)),
+    ("spine", "hips", (0.0, 3.63, 0.0), (0.0, 4.08, 0.0)),
+    ("chest", "spine", (0.0, 4.08, 0.0), (0.0, 4.725, 0.0)),
+    ("neck", "chest", (0.0, 4.725, 0.0), (0.0, 5.04, -0.009)),
+    ("head", "neck", (0.0, 5.04, -0.009), (0.0, 5.76, -0.009)),
     # Secondary head props
     ("leftPigtail1", "head", (0.42, 5.71, -0.05), (0.72, 5.15, -0.09)),
     ("leftPigtail2", "leftPigtail1", (0.72, 5.15, -0.09), (0.82, 4.42, -0.15)),
     ("rightPigtail1", "head", (-0.42, 5.71, -0.05), (-0.72, 5.15, -0.09)),
     ("rightPigtail2", "rightPigtail1", (-0.72, 5.15, -0.09), (-0.82, 4.42, -0.15)),
     ("halo", "head", (0.0, 6.05, 0.326), (0.0, 6.28, 0.326)),
-    # Anatomical Left Arm (+X side, viewer's right)
-    ("leftUpperArm", "chest", (0.48, 4.58, 0.0), (0.84, 3.67, 0.12)),
-    ("leftLowerArm", "leftUpperArm", (0.84, 3.67, 0.12), (1.10, 3.16, 0.25)),
-    ("leftHand", "leftLowerArm", (1.10, 3.16, 0.25), (1.48, 2.80, 0.37)),
-    # Anatomical Right Arm (-X side, viewer's left)
-    ("rightUpperArm", "chest", (-0.48, 4.58, 0.0), (-0.84, 3.67, 0.12)),
-    ("rightLowerArm", "rightUpperArm", (-0.84, 3.67, 0.12), (-1.10, 3.16, 0.25)),
-    ("rightHand", "rightLowerArm", (-1.10, 3.16, 0.25), (-1.48, 2.80, 0.37)),
+    # Anatomical Left Arm (+X side, viewer's right — peace-sign pose in Roxy_Rigged2.fbx)
+    ("leftShoulder", "chest", (0.105, 4.68, 0.0), (0.435, 4.65, -0.006)),
+    ("leftUpperArm", "leftShoulder", (0.435, 4.65, -0.006), (0.855, 3.903, 0.210)),
+    ("leftLowerArm", "leftUpperArm", (0.855, 3.903, 0.210), (1.077, 4.431, 0.642)),
+    ("leftHand", "leftLowerArm", (1.077, 4.431, 0.642), (1.188, 4.629, 0.708)),
+    # Anatomical Right Arm (-X side, viewer's left — relaxed pose)
+    ("rightShoulder", "chest", (-0.105, 4.68, 0.0), (-0.435, 4.65, -0.006)),
+    ("rightUpperArm", "rightShoulder", (-0.435, 4.65, -0.006), (-0.825, 3.735, 0.105)),
+    ("rightLowerArm", "rightUpperArm", (-0.825, 3.735, 0.105), (-1.176, 3.042, 0.285)),
+    ("rightHand", "rightLowerArm", (-1.176, 3.042, 0.285), (-1.305, 2.943, 0.336)),
     # Skirt & hip accessories
     ("skirt", "hips", (0.0, 3.55, 0.0), (0.0, 2.65, 0.0)),
-    ("toastBag", "hips", (-0.55, 3.60, 0.53), (-0.60, 3.05, 0.53)),
-    ("baguette", "hips", (0.52, 3.40, 0.42), (0.72, 2.55, 0.42)),
+    ("toastBag", "hips", (-0.55, 3.60, 0.53), (-0.68, 3.25, 0.70)),
+    ("baguette", "hips", (0.52, 3.40, 0.42), (0.68, 3.00, 0.45)),
     # Anatomical Left Leg (+X side, viewer's right)
-    ("leftUpperLeg", "hips", (0.32, 3.30, 0.0), (0.34, 1.76, 0.02)),
-    ("leftLowerLeg", "leftUpperLeg", (0.34, 1.76, 0.02), (0.37, 0.77, 0.0)),
-    ("leftFoot", "leftLowerLeg", (0.37, 0.77, 0.0), (0.37, 0.05, 0.30)),
+    ("leftUpperLeg", "hips", (0.300, 3.30, 0.0), (0.309, 1.875, 0.045)),
+    ("leftLowerLeg", "leftUpperLeg", (0.309, 1.875, 0.045), (0.348, 0.525, 0.0)),
+    ("leftFoot", "leftLowerLeg", (0.348, 0.525, 0.0), (0.296, 0.18, 0.371)),
+    ("leftToes", "leftFoot", (0.296, 0.18, 0.371), (0.296, 0.14, 0.571)),
     # Anatomical Right Leg (-X side, viewer's left)
-    ("rightUpperLeg", "hips", (-0.32, 3.30, 0.0), (-0.34, 1.76, 0.02)),
-    ("rightLowerLeg", "rightUpperLeg", (-0.34, 1.76, 0.02), (-0.37, 0.77, 0.0)),
-    ("rightFoot", "rightLowerLeg", (-0.37, 0.77, 0.0), (-0.37, 0.05, 0.30)),
+    ("rightUpperLeg", "hips", (-0.300, 3.30, 0.0), (-0.309, 1.875, 0.045)),
+    ("rightLowerLeg", "rightUpperLeg", (-0.309, 1.875, 0.045), (-0.348, 0.525, 0.0)),
+    ("rightFoot", "rightLowerLeg", (-0.348, 0.525, 0.0), (-0.296, 0.18, 0.371)),
+    ("rightToes", "rightFoot", (-0.296, 0.18, 0.371), (-0.296, 0.14, 0.571)),
 )
 
 # Common Mixamo / VRM / Blender bone name aliases -> canonical humanoid bone name
@@ -73,42 +77,62 @@ HUMANOID_ALIASES: dict[str, str] = {
     "mixamorigneck": "neck",
     "head": "head",
     "mixamorighead": "head",
+    "leftshoulder": "leftShoulder",
+    "shoulderl": "leftShoulder",
     "leftupperarm": "leftUpperArm",
     "leftarm": "leftUpperArm",
+    "upperarml": "leftUpperArm",
     "mixamorigleftarm": "leftUpperArm",
     "leftlowerarm": "leftLowerArm",
     "leftforearm": "leftLowerArm",
+    "forearml": "leftLowerArm",
     "mixamorigleftforearm": "leftLowerArm",
     "lefthand": "leftHand",
+    "handl": "leftHand",
     "mixamoriglefthand": "leftHand",
+    "rightshoulder": "rightShoulder",
+    "shoulderr": "rightShoulder",
     "rightupperarm": "rightUpperArm",
     "rightarm": "rightUpperArm",
+    "upperarmr": "rightUpperArm",
     "mixamorigrightarm": "rightUpperArm",
     "rightlowerarm": "rightLowerArm",
     "rightforearm": "rightLowerArm",
+    "forearmr": "rightLowerArm",
     "mixamorigrightforearm": "rightLowerArm",
     "righthand": "rightHand",
+    "handr": "rightHand",
     "mixamorigrighthand": "rightHand",
     "leftupperleg": "leftUpperLeg",
     "leftupleg": "leftUpperLeg",
     "leftthigh": "leftUpperLeg",
+    "thighl": "leftUpperLeg",
     "mixamorigleftupleg": "leftUpperLeg",
     "leftlowerleg": "leftLowerLeg",
     "leftleg": "leftLowerLeg",
     "leftshin": "leftLowerLeg",
+    "shinl": "leftLowerLeg",
     "mixamorigleftleg": "leftLowerLeg",
     "leftfoot": "leftFoot",
+    "footl": "leftFoot",
     "mixamorigleftfoot": "leftFoot",
+    "lefttoes": "leftToes",
+    "toel": "leftToes",
     "rightupperleg": "rightUpperLeg",
     "rightupleg": "rightUpperLeg",
     "rightthigh": "rightUpperLeg",
+    "thighr": "rightUpperLeg",
     "mixamorigrightupleg": "rightUpperLeg",
     "rightlowerleg": "rightLowerLeg",
     "rightleg": "rightLowerLeg",
     "rightshin": "rightLowerLeg",
+    "shinr": "rightLowerLeg",
     "mixamorigrightleg": "rightLowerLeg",
     "rightfoot": "rightFoot",
+    "footr": "rightFoot",
     "mixamorigrightfoot": "rightFoot",
+    "righttoes": "rightToes",
+    "toer": "rightToes",
 }
 
 
@@ -1195,26 +1219,82 @@ def compute_mesh_skinning(
 
 
 # ---------------------------------------------------------------------------
-# glTF / VRMA Animation Loader (T-pose -> Roxy A-pose retargeting)
+# glTF / VRMA Animation Loader & A-Pose -> FBX Bind Retargeting
 # ---------------------------------------------------------------------------
+
+def _rot_from_two_vectors(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Return 3x3 rotation matrix mapping unit vector `a` onto `b` (shortest arc)."""
+    na = a / max(1e-8, float(np.linalg.norm(a)))
+    nb = b / max(1e-8, float(np.linalg.norm(b)))
+    dot = float(np.clip(np.dot(na, nb), -1.0, 1.0))
+    if dot > 0.99999:
+        return np.eye(3, dtype=np.float32)
+    if dot < -0.99999:
+        ortho = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        if abs(float(np.dot(na, ortho))) > 0.9:
+            ortho = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        axis = np.cross(na, ortho)
+        axis /= max(1e-8, float(np.linalg.norm(axis)))
+        K = np.array(
+            [[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]],
+            dtype=np.float32,
+        )
+        return (np.eye(3, dtype=np.float32) + 2.0 * (K @ K)).astype(np.float32)
+    v = np.cross(na, nb)
+    K = np.array([[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]], dtype=np.float32)
+    return (np.eye(3, dtype=np.float32) + K + (K @ K) * (1.0 / (1.0 + dot))).astype(np.float32)
+
+
+def _frame_from_x_and_up(x_axis: np.ndarray, up_hint: np.ndarray) -> np.ndarray:
+    """Build right-handed 3x3 rotation matrix `[col_x, col_y, col_z]` from target `+X` axis and `+Y` up hint."""
+    cx = x_axis / max(1e-8, float(np.linalg.norm(x_axis)))
+    cz = np.cross(cx, up_hint)
+    if float(np.linalg.norm(cz)) < 1e-5:
+        cz = np.cross(cx, np.array([0.0, 0.0, 1.0], dtype=np.float32))
+    cz = cz / max(1e-8, float(np.linalg.norm(cz)))
+    cy = np.cross(cz, cx)
+    cy = cy / max(1e-8, float(np.linalg.norm(cy)))
+    return np.column_stack([cx, cy, cz]).astype(np.float32)
+
 
 def _roxy_tpose_bind_orientations() -> dict[str, np.ndarray]:
     """Bind-pose rotation matrices relative to standard T-pose (`+X` left arm, `-X` right arm)."""
     eye = np.eye(3, dtype=np.float32)
-    b_l_arm = _euler_yxz_matrix(0.0, 0.0, -67.5)[:3, :3]
-    b_r_arm = _euler_yxz_matrix(0.0, 0.0, 67.5)[:3, :3]
+    spec_map = {b[0]: (np.array(b[2], dtype=np.float32), np.array(b[3], dtype=np.float32)) for b in ROXY_HUMANOID_BONES}
+
+    def _left_rot(bname: str, up_hint: tuple[float, float, float]) -> np.ndarray:
+        if bname not in spec_map:
+            return eye
+        h, t = spec_map[bname]
+        return _frame_from_x_and_up(t - h, np.array(up_hint, dtype=np.float32))
+
+    def _right_rot(bname: str, up_hint: tuple[float, float, float]) -> np.ndarray:
+        if bname not in spec_map:
+            return eye
+        h, t = spec_map[bname]
+        # Right arm points along -X in T-pose, so map T-pose +X to -(t - h)
+        return _frame_from_x_and_up(-(t - h), np.array(up_hint, dtype=np.float32))
+
+    b_l_ua = _left_rot("leftUpperArm", (0.0, 1.0, 0.0))
+    b_l_fa = _left_rot("leftLowerArm", (0.2, 0.25, -1.0))
+    b_l_ha = _left_rot("leftHand", (0.15, 0.24, -0.96))
+    b_r_ua = _right_rot("rightUpperArm", (0.0, 1.0, 0.0))
+    b_r_fa = _right_rot("rightLowerArm", (0.0, 1.0, 0.0))
+    b_r_ha = _right_rot("rightHand", (0.0, 1.0, 0.0))
     return {
         "hips": eye,
         "spine": eye,
         "chest": eye,
         "neck": eye,
         "head": eye,
-        "leftUpperArm": b_l_arm,
-        "leftLowerArm": b_l_arm,
-        "leftHand": b_l_arm,
-        "rightUpperArm": b_r_arm,
-        "rightLowerArm": b_r_arm,
-        "rightHand": b_r_arm,
+        "leftShoulder": eye,
+        "leftUpperArm": b_l_ua,
+        "leftLowerArm": b_l_fa,
+        "leftHand": b_l_ha,
+        "rightShoulder": eye,
+        "rightUpperArm": b_r_ua,
+        "rightLowerArm": b_r_fa,
+        "rightHand": b_r_ha,
         "leftUpperLeg": eye,
         "leftLowerLeg": eye,
         "leftFoot": eye,
@@ -1225,16 +1305,29 @@ def _roxy_tpose_bind_orientations() -> dict[str, np.ndarray]:
 
 
 _ROXY_BIND_R = _roxy_tpose_bind_orientations()
+_APOSE_BIND_R: dict[str, np.ndarray] = {
+    "chest": np.eye(3, dtype=np.float32),
+    "leftShoulder": np.eye(3, dtype=np.float32),
+    "leftUpperArm": _euler_yxz_matrix(0.0, 0.0, -67.5)[:3, :3],
+    "leftLowerArm": _euler_yxz_matrix(0.0, 0.0, -67.5)[:3, :3],
+    "leftHand": _euler_yxz_matrix(0.0, 0.0, -67.5)[:3, :3],
+    "rightShoulder": np.eye(3, dtype=np.float32),
+    "rightUpperArm": _euler_yxz_matrix(0.0, 0.0, 67.5)[:3, :3],
+    "rightLowerArm": _euler_yxz_matrix(0.0, 0.0, 67.5)[:3, :3],
+    "rightHand": _euler_yxz_matrix(0.0, 0.0, 67.5)[:3, :3],
+}
 _ROXY_PARENTS: dict[str, str | None] = {
     "hips": None,
     "spine": "hips",
     "chest": "spine",
     "neck": "chest",
     "head": "neck",
-    "leftUpperArm": "chest",
+    "leftShoulder": "chest",
+    "leftUpperArm": "leftShoulder",
     "leftLowerArm": "leftUpperArm",
     "leftHand": "leftLowerArm",
-    "rightUpperArm": "chest",
+    "rightShoulder": "chest",
+    "rightUpperArm": "rightShoulder",
     "rightLowerArm": "rightUpperArm",
     "rightHand": "rightLowerArm",
     "leftUpperLeg": "hips",
@@ -1244,6 +1337,39 @@ _ROXY_PARENTS: dict[str, str | None] = {
     "rightLowerLeg": "rightUpperLeg",
     "rightFoot": "rightLowerLeg",
 }
+
+
+def retarget_apose_clip(clip: BoneClip) -> BoneClip:
+    """Retarget a symmetric A-pose `BoneClip` onto `Roxy_Rigged2.fbx`'s peace-sign left arm bind pose."""
+    retargeted_arm_bones = ("leftUpperArm", "leftLowerArm", "leftHand")
+    eye = np.eye(3, dtype=np.float32)
+    new_kfs: list[BoneKeyframe] = []
+    for kf in clip.keyframes:
+        new_pose = dict(kf.pose)
+        has_arm = any(b in kf.pose for b in retargeted_arm_bones)
+        if has_arm:
+            for bname in retargeted_arm_bones:
+                tr = kf.pose.get(bname, _IDENTITY_TRANSFORM)
+                r_clip = _euler_yxz_matrix(*tr.rot)[:3, :3]
+                pname = _ROXY_PARENTS.get(bname, "chest") or "chest"
+                f_p = _ROXY_BIND_R.get(pname, eye)
+                a_p = _APOSE_BIND_R.get(pname, eye)
+                a_b = _APOSE_BIND_R.get(bname, eye)
+                f_b = _ROXY_BIND_R.get(bname, eye)
+                r_fbx = f_p @ a_p.T @ r_clip @ a_b @ f_b.T
+                new_pose[bname] = BoneTransform(rot=_mat3_to_euler_yxz_deg(r_fbx), pos=tr.pos, scale=tr.scale)
+        new_kfs.append(BoneKeyframe(u=kf.u, pose=new_pose))
+    return BoneClip(duration=clip.duration, keyframes=tuple(new_kfs), loop=clip.loop, smooth=clip.smooth)
+
+
+def retarget_builtin_clips_for_fbx() -> None:
+    """Adjust built-in symmetric A-pose clips (wave, jump, twirl, dance, bow, cheer) for Roxy_Rigged2.fbx."""
+    for name in ("wave", "jump", "twirl", "dance", "bow", "cheer"):
+        if name in ANIMATION_CLIPS:
+            ANIMATION_CLIPS[name] = retarget_apose_clip(ANIMATION_CLIPS[name])
+
+
+retarget_builtin_clips_for_fbx()
 
 
 def load_gltf_animations(path: Path, sample_fps: float = 24.0) -> dict[str, BoneClip]:

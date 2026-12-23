@@ -195,7 +195,11 @@ class CompanionTests(unittest.TestCase):
 
     def test_3d_renderer_and_visual_sheet(self) -> None:
         self.assertTrue(MODEL_3D_PATH.exists(), f"Missing 3D model: {MODEL_3D_PATH}")
+        self.assertEqual(MODEL_3D_PATH.name, "Roxy_Rigged2.fbx")
         r = Character3DRenderer(MODEL_3D_PATH)
+        self.assertEqual(len(r.skeleton.bones), 50)
+        self.assertIn("leftShoulder", r.skeleton.by_name)
+        self.assertIn("leftToes", r.skeleton.by_name)
         try:
             scale = 0.48
             w = int(round(r.canvas_w * scale))

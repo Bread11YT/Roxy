@@ -12,6 +12,7 @@ a = Analysis(
         (str(ROOT / "assets"), "assets"),
         (str(ROOT / "assets_raw" / "base_idle.jpg"), "assets_raw"),
         (str(ROOT / "model-scrap-v2" / "Roxy_Portrait.png"), "model-scrap-v2"),
+        (str(ROOT / "model-scrap-v2" / "Roxy_Rigged2.fbx"), "model-scrap-v2"),
     ],
     hiddenimports=[],
     hookspath=[],
