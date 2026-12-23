@@ -202,6 +202,40 @@ def _quat_to_euler_yxz_deg(q: tuple[float, float, float, float]) -> tuple[float,
     return _mat3_to_euler_yxz_deg(_quat_to_mat3(q))
 
 
+def _rotation_quat(rot: tuple[float, float, float]) -> tuple[float, float, float, float]:
+    """Convert Y * X * Z rotations to XYZW quaternions."""
+    x, y, z = (math.radians(v) * 0.5 for v in rot)
+    sx, sy, sz = math.sin(x), math.sin(y), math.sin(z)
+    cx, cy, cz = math.cos(x), math.cos(y), math.cos(z)
+    return (
+        cy * sx * cz + sy * cx * sz,
+        sy * cx * cz - cy * sx * sz,
+        cy * cx * sz - sy * sx * cz,
+        cy * cx * cz + sy * sx * sz,
+    )
+
+
+def _blend_rotation(
+    start: tuple[float, float, float], end: tuple[float, float, float], alpha: float
+) -> tuple[float, float, float]:
+    if start == end or alpha == 0.0:
+        return start
+    if alpha == 1.0:
+        return end
+    # Keep authored single-axis turns unwrapped, including the final 360 degree key.
+    if start[0] == end[0] and start[2] == end[2]:
+        return start[0], start[1] + math.remainder(end[1] - start[1], 360.0) * alpha, start[2]
+    q0, q1 = _rotation_quat(start), _rotation_quat(end)
+    dot = sum(x * y for x, y in zip(q0, q1))
+    a, b = 1.0 - alpha, alpha
+    if abs(dot) < 0.9995:
+        angle = math.acos(abs(dot))
+        a, b = math.sin(a * angle), math.sin(b * angle)
+    # _quat_to_mat3 normalizes the result, so the common denominator cancels.
+    b = math.copysign(b, dot)
+    return _quat_to_euler_yxz_deg(tuple(a * x + b * y for x, y in zip(q0, q1)))
+
+
 def _smoothstep01(t: float) -> float:
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
@@ -238,11 +272,7 @@ class BoneTransform:
         a = max(0.0, min(1.0, alpha))
         b = 1.0 - a
         return BoneTransform(
-            rot=(
-                self.rot[0] * b + other.rot[0] * a,
-                self.rot[1] * b + other.rot[1] * a,
-                self.rot[2] * b + other.rot[2] * a,
-            ),
+            rot=_blend_rotation(self.rot, other.rot, a),
             pos=(
                 self.pos[0] * b + other.pos[0] * a,
                 self.pos[1] * b + other.pos[1] * a,
@@ -1431,16 +1461,30 @@ def load_gltf_animations(path: Path, sample_fps: float = 24.0) -> dict[str, Bone
         if canon is not None:
             node_to_raw_bone[ni] = canon
 
-    # Rest transforms in source skeleton
-    rest_rot_inv: dict[str, np.ndarray] = {}
+    # Express local joint motion in the source T-pose axes, including non-humanoid parents.
+    parents = {child: i for i, node in enumerate(nodes) for child in node.get("children", [])}
+    rest_world: dict[int, np.ndarray] = {}
+    identity = np.eye(3, dtype=np.float32)
+
+    def world_rotation(i: int | None) -> np.ndarray:
+        chain = []
+        while i is not None and i not in rest_world:
+            if i in chain:
+                raise ValueError("Cycle in glTF node hierarchy")
+            chain.append(i)
+            i = parents.get(i)
+        rotation = identity if i is None else rest_world[i]
+        for index in reversed(chain):
+            rotation = rotation @ _quat_to_mat3(nodes[index].get("rotation", (0, 0, 0, 1)))
+            rest_world[index] = rotation
+        return rotation
+
+    rest_frames: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     hips_rest_pos = np.array([0.0, 0.9057, 0.0], dtype=np.float32)
     for ni, rname in node_to_raw_bone.items():
         nd = nodes[ni]
-        rq = nd.get("rotation")
-        if rq is not None:
-            rest_rot_inv[rname] = _quat_to_mat3((float(rq[0]), float(rq[1]), float(rq[2]), float(rq[3]))).T
-        else:
-            rest_rot_inv[rname] = np.eye(3, dtype=np.float32)
+        parent_rotation = world_rotation(parents.get(ni))
+        rest_frames[rname] = parent_rotation, world_rotation(ni).T
         if rname == "hips" and "translation" in nd:
             hips_rest_pos = np.array(nd["translation"], dtype=np.float32)
 
@@ -1502,7 +1546,8 @@ def load_gltf_animations(path: Path, sample_fps: float = 24.0) -> dict[str, Bone
             for rname, (times, quats) in rot_tracks.items():
                 q = _sample_vec(times, quats, t_sec, is_quat=True)
                 rm = _quat_to_mat3((float(q[0]), float(q[1]), float(q[2]), float(q[3])))
-                raw_mats[rname] = rest_rot_inv.get(rname, eye3) @ rm
+                parent_rotation, inverse_bind = rest_frames[rname]
+                raw_mats[rname] = parent_rotation @ rm @ inverse_bind
 
             # Merge upperChest -> chest and shoulders -> upperArms so torso & arm reach stay faithful
             if "upperChest" in raw_mats:

@@ -26,6 +26,7 @@ from src.renderer_3d import Character3DRenderer
 from src.rig_renderer import CharacterRigRenderer
 from src.skeleton import (
     ANIMATION_CLIPS,
+    BoneTransform,
     Skeleton,
     SkeletonPose,
     canonical_bone_name,
@@ -287,6 +288,44 @@ class CompanionTests(unittest.TestCase):
                 cfg_file.write_text(backup, encoding="utf-8")
             elif cfg_file.exists():
                 cfg_file.unlink()
+
+    def test_rotation_crosses_angle_boundary_without_reversing(self) -> None:
+        start = BoneTransform(rot=(5.0, 179.0, 2.0))
+        end = BoneTransform(rot=(5.0, -179.0, 2.0))
+        np.testing.assert_allclose(np.abs(start.lerp(end, 0.5).rot), (5, 180, 2), atol=1e-4)
+
+    def test_spin_clips_complete_a_smooth_turn(self) -> None:
+        for name, joint in (("twirl", "root"), ("vrma_spin", "hips")):
+            with self.subTest(name=name):
+                animator = CompanionAnimator()
+                animator.trigger_action(name)
+                frames = round(60 * ANIMATION_CLIPS[name].duration)
+                yaw = [animator.step(1 / 60).pose.get(joint).rot[1] for _ in range(frames)]
+                angles = np.rad2deg(np.unwrap(np.deg2rad(yaw)))
+                self.assertAlmostEqual(abs(angles[-1] - angles[0]), 360, delta=5)
+                self.assertLess(np.max(np.abs(np.diff(angles))), 20)
+                if name == "twirl":
+                    self.assertGreater(np.min(np.diff(angles)[20:55]), 4)
+
+    def test_vrma_rest_axes_and_transition(self) -> None:
+        skeleton = Skeleton()
+        for name in ("vrma_spin", "vrma_model", "vrma_squat"):
+            with self.subTest(name=name):
+                pose = ANIMATION_CLIPS[name].sample(0.01)
+                world, _ = skeleton.compute_transforms(pose)
+                shoulder = world[skeleton.index_of("rightUpperArm"), 1, 3]
+                elbow = world[skeleton.index_of("rightLowerArm"), 1, 3]
+                self.assertLess(elbow, shoulder)
+
+        animator = CompanionAnimator()
+        animator.step(1 / 60)
+        animator.trigger_action("vrma_spin")
+        for _ in range(30):
+            animator.step(1 / 60)
+        animator.trigger_action("wave")
+        before, _ = skeleton.compute_transforms(animator.state.pose)
+        after, _ = skeleton.compute_transforms(animator.step(1 / 60).pose)
+        self.assertLess(np.max(np.abs(after - before)), 0.15)
 
     def test_humanoid_skeleton_vrma_loader_and_poses(self) -> None:
         skel = Skeleton()

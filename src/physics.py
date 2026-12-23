@@ -114,6 +114,8 @@ class CompanionAnimator:
         self._action_name: str | None = None
         self._action_start: float = 0.0
         self._action_until: float = 0.0
+        self._transition_pose: SkeletonPose | None = None
+        self._transition_start = 0.0
         self._loop_action: str | None = None
         self._next_idle_action_t: float = 14.0
         self._next_dance_note_t: float = 0.0
@@ -305,6 +307,9 @@ class CompanionAnimator:
                 self.trigger_action(pick)
                 active_action = self._action_name
                 action_u = 0.0
+        if active_action != self.state.active_action:
+            self._transition_pose = self.state.pose
+            self._transition_start = t - dt
         self.state.active_action = active_action
 
         # Base idle motion: subtle weight-shift sway & natural breathing arms
@@ -471,13 +476,13 @@ class CompanionAnimator:
             clip = ANIMATION_CLIPS[active_action]
             clip_u = (t / max(0.05, clip.duration)) % 1.0 if clip.loop else action_u
             pose = clip.sample(clip_u)
-            if active_action == "dance" and self._loop_action != "dance":
-                env = math.sin(action_u * math.pi) ** 0.35
-                pose = SkeletonPose().blend(pose, env)
         else:
             pose = SkeletonPose()
 
-        if active_action != "twirl":
+        if active_action == "twirl":
+            # Ease the whole turn once, without braking at each body keyframe.
+            pose.set("root", rot=(0.0, body_yaw_off, 0.0))
+        else:
             pose.add("root", rot=(0.0, 0.0 if mood == "sleepy" else math.sin(t * 0.62) * 2.4, 0.0))
 
         sy_b = 1.0 + self.state.breath * 0.011
@@ -539,6 +544,12 @@ class CompanionAnimator:
         pose.add("toastBag", rot=(self.state.toast_swing_deg * 0.35, 0.0, self.state.toast_swing_deg))
         pose.add("baguette", rot=(0.0, 0.0, self.state.baguette_swing_deg))
         pose.add("halo", rot=(0.0, math.sin(t * 0.85) * 4.5, 0.0), pos=(0.0, -self.state.halo_bob * 0.004, 0.0))
+        if self._transition_pose is not None:
+            fade = (t - self._transition_start) / 0.22
+            if fade < 1.0:
+                pose = self._transition_pose.blend(pose, fade * fade * (3.0 - 2.0 * fade))
+            else:
+                self._transition_pose = None
         self.state.pose = pose
 
         # Blush smoothly fades in/out
