@@ -517,7 +517,21 @@ class CompanionAnimator:
 
         pose.add("hips", rot=(0.0, 0.0, -self.state.body_tilt_deg * 0.55))
         pose.add("spine", rot=(0.0, 0.0, -self.state.body_tilt_deg * 0.45))
-        pose.add("skirt", rot=(0.0, 0.0, self.state.body_tilt_deg * 0.45))
+
+        # Auto-tilt/flare skirt when thighs lift forward so knees/thighs never clip through skirt pleats
+        min_thigh_rx = min(
+            pose.get("leftUpperLeg").rot[0],
+            pose.get("rightUpperLeg").rot[0],
+        )
+        if min_thigh_rx < -3.0 and "skirt" not in pose.bones:
+            flare = min(0.16, abs(min_thigh_rx) * 0.0022)
+            pose.add(
+                "skirt",
+                rot=(min_thigh_rx * 0.70, 0.0, self.state.body_tilt_deg * 0.45),
+                scale=(1.0 + flare, 1.0, 1.0 + flare),
+            )
+        else:
+            pose.add("skirt", rot=(0.0, 0.0, self.state.body_tilt_deg * 0.45))
         pose.add("rightPigtail1", rot=(math.sin(t * 1.6) * 2.0, 0.0, -self.state.pigtail_left_deg * 0.65))
         pose.add("rightPigtail2", rot=(math.sin(t * 1.6 + 0.45) * 2.6, 0.0, -self.state.pigtail_left_deg * 0.55))
         pose.add("leftPigtail1", rot=(math.sin(t * 1.6 + 0.5) * 2.0, 0.0, -self.state.pigtail_right_deg * 0.65))

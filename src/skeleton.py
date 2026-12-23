@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import struct
@@ -141,31 +142,38 @@ def _euler_yxz_matrix(rx_deg: float, ry_deg: float, rz_deg: float) -> np.ndarray
     return m
 
 
-def _quat_to_euler_yxz_deg(q: tuple[float, float, float, float]) -> tuple[float, float, float]:
-    """Convert glTF XYZW quaternion to `(rx, ry, rz)` degrees in Y * X * Z order."""
+def _mat3_to_euler_yxz_deg(m: np.ndarray) -> tuple[float, float, float]:
+    """Convert 3x3 rotation matrix to `(rx, ry, rz)` degrees in Y * X * Z order."""
+    sin_x = max(-1.0, min(1.0, float(-m[1, 2])))
+    rx = math.asin(sin_x)
+    if abs(sin_x) < 0.9999:
+        ry = math.atan2(float(m[0, 2]), float(m[2, 2]))
+        rz = math.atan2(float(m[1, 0]), float(m[1, 1]))
+    else:
+        ry = math.atan2(float(-m[2, 0]), float(m[0, 0]))
+        rz = 0.0
+    return (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+
+
+def _quat_to_mat3(q: tuple[float, float, float, float]) -> np.ndarray:
+    """Convert glTF XYZW quaternion to 3x3 rotation matrix."""
     x, y, z, w = q
     norm = math.sqrt(x * x + y * y + z * z + w * w)
     if norm > 1e-8:
         x, y, z, w = x / norm, y / norm, z / norm, w / norm
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+            [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+            [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float32,
+    )
 
-    # Rotation matrix entries for Y * X * Z
-    r02 = 2.0 * (x * z + w * y)
-    r10 = 2.0 * (x * y + w * z)
-    r11 = 1.0 - 2.0 * (x * x + z * z)
-    r12 = 2.0 * (y * z - w * x)
-    r22 = 1.0 - 2.0 * (x * x + y * y)
-    r00 = 1.0 - 2.0 * (y * y + z * z)
-    r01 = 2.0 * (x * y - w * z)
 
-    sin_x = max(-1.0, min(1.0, -r12))
-    rx = math.asin(sin_x)
-    if abs(sin_x) < 0.9999:
-        ry = math.atan2(r02, r22)
-        rz = math.atan2(r10, r11)
-    else:
-        ry = math.atan2(-2.0 * (x * z - w * y), r00)
-        rz = 0.0
-    return (math.degrees(rx), math.degrees(ry), math.degrees(rz))
+def _quat_to_euler_yxz_deg(q: tuple[float, float, float, float]) -> tuple[float, float, float]:
+    """Convert glTF XYZW quaternion to `(rx, ry, rz)` degrees in Y * X * Z order."""
+    return _mat3_to_euler_yxz_deg(_quat_to_mat3(q))
 
 
 def _smoothstep01(t: float) -> float:
@@ -310,11 +318,9 @@ class BoneClip:
         if u >= kfs[-1].u:
             return SkeletonPose(dict(kfs[-1].pose))
 
-        kf0, kf1 = kfs[0], kfs[-1]
-        for a, b in zip(kfs, kfs[1:]):
-            if a.u <= u <= b.u:
-                kf0, kf1 = a, b
-                break
+        hi = bisect.bisect_right([kf.u for kf in kfs], u)
+        hi = max(1, min(len(kfs) - 1, hi))
+        kf0, kf1 = kfs[hi - 1], kfs[hi]
 
         span = max(1e-6, kf1.u - kf0.u)
         alpha = (u - kf0.u) / span
@@ -1187,11 +1193,59 @@ def compute_mesh_skinning(
 
 
 # ---------------------------------------------------------------------------
-# glTF / VRMA Animation Loader (compatible with VRoid VRMA & Mixamo GLB)
+# glTF / VRMA Animation Loader (T-pose -> Roxy A-pose retargeting)
 # ---------------------------------------------------------------------------
 
-def load_gltf_animations(path: Path, max_samples_per_clip: int = 45) -> dict[str, BoneClip]:
-    """Load humanoid rotation animations from a `.glb` or `.vrma` file into `BoneClip` objects."""
+def _roxy_tpose_bind_orientations() -> dict[str, np.ndarray]:
+    """Bind-pose rotation matrices relative to standard T-pose (`+X` left arm, `-X` right arm)."""
+    eye = np.eye(3, dtype=np.float32)
+    b_l_arm = _euler_yxz_matrix(0.0, 0.0, -67.5)[:3, :3]
+    b_r_arm = _euler_yxz_matrix(0.0, 0.0, 67.5)[:3, :3]
+    return {
+        "hips": eye,
+        "spine": eye,
+        "chest": eye,
+        "neck": eye,
+        "head": eye,
+        "leftUpperArm": b_l_arm,
+        "leftLowerArm": b_l_arm,
+        "leftHand": b_l_arm,
+        "rightUpperArm": b_r_arm,
+        "rightLowerArm": b_r_arm,
+        "rightHand": b_r_arm,
+        "leftUpperLeg": eye,
+        "leftLowerLeg": eye,
+        "leftFoot": eye,
+        "rightUpperLeg": eye,
+        "rightLowerLeg": eye,
+        "rightFoot": eye,
+    }
+
+
+_ROXY_BIND_R = _roxy_tpose_bind_orientations()
+_ROXY_PARENTS: dict[str, str | None] = {
+    "hips": None,
+    "spine": "hips",
+    "chest": "spine",
+    "neck": "chest",
+    "head": "neck",
+    "leftUpperArm": "chest",
+    "leftLowerArm": "leftUpperArm",
+    "leftHand": "leftLowerArm",
+    "rightUpperArm": "chest",
+    "rightLowerArm": "rightUpperArm",
+    "rightHand": "rightLowerArm",
+    "leftUpperLeg": "hips",
+    "leftLowerLeg": "leftUpperLeg",
+    "leftFoot": "leftLowerLeg",
+    "rightUpperLeg": "hips",
+    "rightLowerLeg": "rightUpperLeg",
+    "rightFoot": "rightLowerLeg",
+}
+
+
+def load_gltf_animations(path: Path, sample_fps: float = 24.0) -> dict[str, BoneClip]:
+    """Load humanoid animations from a `.vrma` or `.glb` file, retargeted onto Roxy's skeleton."""
     raw = path.read_bytes()
     if len(raw) < 28:
         raise ValueError(f"Invalid GLB/VRMA file: {path}")
@@ -1226,71 +1280,163 @@ def load_gltf_animations(path: Path, max_samples_per_clip: int = 45) -> dict[str
         return arr.reshape(n, k) if k > 1 else arr
 
     nodes = gltf.get("nodes", [])
-    node_to_bone: dict[int, str] = {}
+    node_to_raw_bone: dict[int, str] = {}
+    passthrough_names = {"upperChest", "leftShoulder", "rightShoulder"}
 
-    # 1. Official VRMC_vrm_animation humanoid mapping
+    # 1. Official VRMC_vrm_animation humanoid mapping (preserving upperChest & shoulders for merging)
     vrma_ext = gltf.get("extensions", {}).get("VRMC_vrm_animation", {})
     for h_name, info in vrma_ext.get("humanoid", {}).get("humanBones", {}).items():
-        canon = canonical_bone_name(h_name)
-        if canon is not None and "node" in info:
-            node_to_bone[int(info["node"])] = canon
+        if "node" not in info:
+            continue
+        if h_name in passthrough_names:
+            node_to_raw_bone[int(info["node"])] = h_name
+        else:
+            canon = canonical_bone_name(h_name)
+            if canon is not None:
+                node_to_raw_bone[int(info["node"])] = canon
 
     # 2. Fallback node-name matching (VRM, Mixamo, Blender)
     for ni, nd in enumerate(nodes):
-        if ni in node_to_bone:
+        if ni in node_to_raw_bone:
             continue
         canon = canonical_bone_name(nd.get("name", ""))
         if canon is not None:
-            node_to_bone[ni] = canon
+            node_to_raw_bone[ni] = canon
+
+    # Rest transforms in source skeleton
+    rest_rot_inv: dict[str, np.ndarray] = {}
+    hips_rest_pos = np.array([0.0, 0.9057, 0.0], dtype=np.float32)
+    for ni, rname in node_to_raw_bone.items():
+        nd = nodes[ni]
+        rq = nd.get("rotation")
+        if rq is not None:
+            rest_rot_inv[rname] = _quat_to_mat3((float(rq[0]), float(rq[1]), float(rq[2]), float(rq[3]))).T
+        else:
+            rest_rot_inv[rname] = np.eye(3, dtype=np.float32)
+        if rname == "hips" and "translation" in nd:
+            hips_rest_pos = np.array(nd["translation"], dtype=np.float32)
+
+    hips_scale = 3.32 / max(0.2, float(hips_rest_pos[1]))
+
+    def _sample_vec(times: np.ndarray, vals: np.ndarray, t_sec: float, is_quat: bool) -> np.ndarray:
+        idx1 = int(np.searchsorted(times, t_sec, side="right"))
+        if idx1 <= 0:
+            return vals[0]
+        if idx1 >= len(times):
+            return vals[-1]
+        t0, t1 = float(times[idx1 - 1]), float(times[idx1])
+        frac = (t_sec - t0) / max(1e-6, t1 - t0)
+        v0, v1 = vals[idx1 - 1], vals[idx1]
+        if is_quat and float(np.dot(v0, v1)) < 0.0:
+            v1 = -v1
+        return v0 * (1.0 - frac) + v1 * frac
 
     clips: dict[str, BoneClip] = {}
     for a_idx, anim in enumerate(gltf.get("animations", [])):
         aname = anim.get("name") or f"anim_{a_idx}"
         samplers = anim.get("samplers", [])
-        tracks: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        rot_tracks: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        hips_trans_track: tuple[np.ndarray, np.ndarray] | None = None
         duration = 0.0
 
         for ch in anim.get("channels", []):
             target = ch.get("target", {})
-            if target.get("path") != "rotation" or "node" not in target:
+            if "node" not in target:
                 continue
-            bname = node_to_bone.get(int(target["node"]))
-            if bname is None:
+            rname = node_to_raw_bone.get(int(target["node"]))
+            if rname is None:
                 continue
             samp = samplers[int(ch["sampler"])]
             times = read_acc(int(samp["input"])).astype(np.float32).ravel()
-            quats = read_acc(int(samp["output"])).astype(np.float32)
-            if quats.ndim != 2 or quats.shape[1] != 4 or len(times) == 0:
+            vals = read_acc(int(samp["output"])).astype(np.float32)
+            if len(times) == 0:
                 continue
-            duration = max(duration, float(times[-1]))
-            tracks[bname] = (times, quats)
+            path_kind = target.get("path")
+            if path_kind == "rotation" and vals.ndim == 2 and vals.shape[1] == 4:
+                duration = max(duration, float(times[-1]))
+                rot_tracks[rname] = (times, vals)
+            elif path_kind == "translation" and rname == "hips" and vals.ndim == 2 and vals.shape[1] == 3:
+                duration = max(duration, float(times[-1]))
+                hips_trans_track = (times, vals)
 
-        if not tracks or duration <= 1e-4:
+        if not rot_tracks or duration <= 1e-4:
             continue
 
-        steps = max(2, min(max_samples_per_clip, int(round(duration * 18)) + 1))
+        steps = max(2, min(360, int(round(duration * sample_fps)) + 1))
         kfs: list[BoneKeyframe] = []
+        eye3 = np.eye(3, dtype=np.float32)
+
         for s_i in range(steps):
             u = s_i / float(steps - 1)
             t_sec = u * duration
+
+            raw_mats: dict[str, np.ndarray] = {}
+            for rname, (times, quats) in rot_tracks.items():
+                q = _sample_vec(times, quats, t_sec, is_quat=True)
+                rm = _quat_to_mat3((float(q[0]), float(q[1]), float(q[2]), float(q[3])))
+                raw_mats[rname] = rest_rot_inv.get(rname, eye3) @ rm
+
+            # Merge upperChest -> chest and shoulders -> upperArms so torso & arm reach stay faithful
+            if "upperChest" in raw_mats:
+                raw_mats["chest"] = raw_mats.get("chest", eye3) @ raw_mats.pop("upperChest")
+            if "leftShoulder" in raw_mats:
+                raw_mats["leftUpperArm"] = raw_mats.pop("leftShoulder") @ raw_mats.get("leftUpperArm", eye3)
+            if "rightShoulder" in raw_mats:
+                raw_mats["rightUpperArm"] = raw_mats.pop("rightShoulder") @ raw_mats.get("rightUpperArm", eye3)
+
             pose_map: dict[str, BoneTransform] = {}
-            for bname, (times, quats) in tracks.items():
-                idx1 = int(np.searchsorted(times, t_sec, side="right"))
-                if idx1 <= 0:
-                    q = quats[0]
-                elif idx1 >= len(times):
-                    q = quats[-1]
-                else:
-                    t0, t1 = float(times[idx1 - 1]), float(times[idx1])
-                    frac = (t_sec - t0) / max(1e-6, t1 - t0)
-                    q0, q1 = quats[idx1 - 1], quats[idx1]
-                    if float(np.dot(q0, q1)) < 0.0:
-                        q1 = -q1
-                    q = q0 * (1.0 - frac) + q1 * frac
-                euler = _quat_to_euler_yxz_deg((float(q[0]), float(q[1]), float(q[2]), float(q[3])))
+            for bname, r_rel in raw_mats.items():
+                b_bone = _ROXY_BIND_R.get(bname)
+                if b_bone is None:
+                    continue
+                parent_name = _ROXY_PARENTS.get(bname)
+                b_parent = _ROXY_BIND_R.get(parent_name, eye3) if parent_name is not None else eye3
+                r_roxy = b_parent @ r_rel @ b_bone.T
+                euler = _mat3_to_euler_yxz_deg(r_roxy)
                 pose_map[bname] = BoneTransform(rot=euler)
+
+            if hips_trans_track is not None:
+                ht = _sample_vec(hips_trans_track[0], hips_trans_track[1], t_sec, is_quat=False)
+                delta = (ht - hips_rest_pos) * hips_scale
+                cur_hips = pose_map.get("hips", _IDENTITY_TRANSFORM)
+                pose_map["hips"] = BoneTransform(
+                    rot=cur_hips.rot,
+                    pos=(float(delta[0]), float(delta[1]), float(delta[2])),
+                )
+
             kfs.append(BoneKeyframe(u=u, pose=pose_map))
 
         clips[aname] = BoneClip(duration=duration, keyframes=tuple(kfs), loop=False, smooth=False)
 
     return clips
+
+
+_VRMA_PACK_FILES: tuple[tuple[str, str], ...] = (
+    ("vrma_show", "VRMA_01.vrma"),
+    ("vrma_greeting", "VRMA_02.vrma"),
+    ("vrma_peace", "VRMA_03.vrma"),
+    ("vrma_shoot", "VRMA_04.vrma"),
+    ("vrma_spin", "VRMA_05.vrma"),
+    ("vrma_model", "VRMA_06.vrma"),
+    ("vrma_squat", "VRMA_07.vrma"),
+)
+
+
+def register_bundled_vrma_clips() -> None:
+    """Load extracted `.vrma` motion pack clips from `assets/animations/` into `ANIMATION_CLIPS`."""
+    anim_dir = Path(__file__).resolve().parent.parent / "assets" / "animations"
+    if not anim_dir.exists():
+        return
+    for key, fname in _VRMA_PACK_FILES:
+        fpath = anim_dir / fname
+        if not fpath.exists():
+            continue
+        try:
+            loaded = load_gltf_animations(fpath)
+            if loaded:
+                ANIMATION_CLIPS[key] = next(iter(loaded.values()))
+        except Exception:
+            pass
+
+
+register_bundled_vrma_clips()

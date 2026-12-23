@@ -136,11 +136,11 @@ class CompanionWindow(QWidget):
     def _play_action(self, action: str) -> None:
         self.animator.set_loop_action(None)
         self.animator.trigger_action(action)
-        if action in ("wave", "jump", "twirl", "dance", "cheer"):
+        if action in ("wave", "jump", "twirl", "dance", "cheer", "vrma_greeting", "vrma_peace", "vrma_show"):
             hpt = self._head_anchor_canvas()
             self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 65.0, count=6)
-            self.animator.trigger_mood("happy", duration=2.2, blush=True)
-        elif action in ("nod", "bow"):
+            self.animator.trigger_mood("happy", duration=2.6, blush=True)
+        elif action in ("nod", "bow", "vrma_model", "vrma_spin", "vrma_shoot", "vrma_squat"):
             hpt = self._head_anchor_canvas()
             self.animator.spawn_burst("note", hpt.x(), hpt.y() + 60.0, count=4)
 
@@ -581,6 +581,20 @@ class CompanionWindow(QWidget):
             a_act = QAction(alabel, anim_menu)
             a_act.triggered.connect(lambda _chk, k=akey: self._play_action(k))
             anim_menu.addAction(a_act)
+        anim_menu.addSeparator()
+        vrma_menu = anim_menu.addMenu("VRMA Пак (VRoid)")
+        for vkey, vlabel in [
+            ("vrma_greeting", "Приветствие (машет)"),
+            ("vrma_show", "Показ в полный рост"),
+            ("vrma_peace", "Знак мира"),
+            ("vrma_shoot", "Выстрел (поза)"),
+            ("vrma_spin", "Кружение"),
+            ("vrma_model", "Модельная поза"),
+            ("vrma_squat", "Приседание"),
+        ]:
+            v_act = QAction(vlabel, vrma_menu)
+            v_act.triggered.connect(lambda _chk, k=vkey: self._play_action(k))
+            vrma_menu.addAction(v_act)
         anim_menu.addSeparator()
         act_dance_loop = QAction("Постоянный танец", anim_menu, checkable=True)
         act_dance_loop.setChecked(self.animator._loop_action == "dance")

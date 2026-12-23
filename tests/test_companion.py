@@ -294,6 +294,8 @@ class CompanionTests(unittest.TestCase):
             "rightUpperLeg", "rightLowerLeg", "rightFoot",
         ):
             self.assertIn(req, skel.by_name)
+        for vkey in ("vrma_show", "vrma_greeting", "vrma_peace", "vrma_shoot", "vrma_spin", "vrma_model", "vrma_squat"):
+            self.assertIn(vkey, ANIMATION_CLIPS)
         self.assertEqual(canonical_bone_name("mixamorig:LeftArm"), "leftUpperArm")
         self.assertEqual(canonical_bone_name("rightLowerLeg"), "rightLowerLeg")
 
