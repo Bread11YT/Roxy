@@ -353,6 +353,8 @@ class Character3DRenderer:
             self._materials.append(_MaterialData("default", (1, 1, 1, 1), 0.5, 0.0, (0, 0, 0), False))
 
         head_mesh_idx: int | None = None
+        arm_left_mesh_idx: int | None = None
+        arm_right_mesh_idx: int | None = None
         for idx, node in enumerate(gltf.get("nodes", [])):
             t = node.get("translation", [0.0, 0.0, 0.0])
             nd = _NodeData(
@@ -363,8 +365,13 @@ class Character3DRenderer:
             )
             self._nodes.append(nd)
             self._node_by_name[nd.name] = idx
-            if nd.name == "head_mesh" and nd.mesh_idx is not None:
-                head_mesh_idx = nd.mesh_idx
+            if nd.mesh_idx is not None:
+                if nd.name == "head_mesh":
+                    head_mesh_idx = nd.mesh_idx
+                elif nd.name == "arm_left_mesh":
+                    arm_left_mesh_idx = nd.mesh_idx
+                elif nd.name == "arm_right_mesh":
+                    arm_right_mesh_idx = nd.mesh_idx
 
         scenes = gltf.get("scenes", [])
         scene_idx = gltf.get("scene", 0)
@@ -416,6 +423,26 @@ class Character3DRenderer:
 
                 prims.append((interleaved, indices, mat_idx))
             self._raw_meshes.append(prims)
+
+        # Replace peace-sign right arm with relaxed mirrored left arm (without left-sleeve text/stripe)
+        if arm_left_mesh_idx is not None and arm_right_mesh_idx is not None:
+            relaxed_right: list[tuple[np.ndarray, np.ndarray, int]] = []
+            for interleaved, indices, mat_idx in self._raw_meshes[arm_left_mesh_idx]:
+                mat_name = self._materials[mat_idx].name if mat_idx < len(self._materials) else ""
+                if mat_name == "Catchlight":
+                    continue
+                tris = indices.reshape(-1, 3)
+                if mat_name == "Tangerine":
+                    # Keep only the knit cuff at the wrist (y < -1.32), drop sleeve text base strip
+                    tri_y = interleaved[tris, 1].mean(axis=1)
+                    tris = tris[tri_y < -1.32]
+                    if len(tris) == 0:
+                        continue
+                mirrored = interleaved.copy()
+                mirrored[:, 0] = -mirrored[:, 0]
+                mirrored[:, 3] = -mirrored[:, 3]
+                relaxed_right.append((mirrored, tris[:, ::-1].ravel().copy(), mat_idx))
+            self._raw_meshes[arm_right_mesh_idx] = relaxed_right
 
     def _compile_prog(self, vsrc: str, fsrc: str) -> QOpenGLShaderProgram:
         prog = QOpenGLShaderProgram()

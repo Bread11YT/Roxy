@@ -315,8 +315,8 @@ class CompanionAnimator:
         if active_action == "wave":
             env = math.sin(action_u * math.pi) ** 0.55
             wave_osc = math.sin(action_u * math.pi * 6.0)
-            arm_r = env * (14.0 + 13.0 * wave_osc)
-            arm_r_fwd = env * (12.0 + 6.0 * wave_osc)
+            arm_r = env * (68.0 + 22.0 * wave_osc)
+            arm_r_fwd = env * 14.0
             arm_l = 4.5 * env
             extra_head_tilt = 7.5 * env
             body_yaw_off += -6.5 * env
