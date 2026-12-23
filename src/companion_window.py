@@ -136,11 +136,11 @@ class CompanionWindow(QWidget):
     def _play_action(self, action: str) -> None:
         self.animator.set_loop_action(None)
         self.animator.trigger_action(action)
-        if action in ("wave", "jump", "twirl", "dance"):
+        if action in ("wave", "jump", "twirl", "dance", "cheer"):
             hpt = self._head_anchor_canvas()
             self.animator.spawn_burst("sparkle", hpt.x(), hpt.y() + 65.0, count=6)
             self.animator.trigger_mood("happy", duration=2.2, blush=True)
-        elif action == "nod":
+        elif action in ("nod", "bow"):
             hpt = self._head_anchor_canvas()
             self.animator.spawn_burst("note", hpt.x(), hpt.y() + 60.0, count=4)
 
@@ -558,12 +558,20 @@ class CompanionWindow(QWidget):
             act_spin.triggered.connect(lambda chk: setattr(self, "_auto_spin_3d", bool(chk)))
             cam_menu.addAction(act_spin)
 
+            cam_menu.addSeparator()
+            act_bones = QAction("Показать кости (скелет)", cam_menu, checkable=True)
+            act_bones.setChecked(getattr(self.renderer, "show_bones", False))
+            act_bones.triggered.connect(lambda chk: setattr(self.renderer, "show_bones", bool(chk)))
+            cam_menu.addAction(act_bones)
+
         menu.addSeparator()
 
         # Animations submenu
         anim_menu = menu.addMenu("Анимации")
         for akey, alabel in [
             ("wave", "Помахать рукой"),
+            ("cheer", "Ура! (подбодрить)"),
+            ("bow", "Поклониться"),
             ("jump", "Подпрыгнуть"),
             ("twirl", "Покружиться 360°"),
             ("dance", "Станцевать"),

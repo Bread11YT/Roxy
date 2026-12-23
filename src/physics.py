@@ -6,6 +6,8 @@ import math
 import random
 from dataclasses import dataclass, field
 
+from .skeleton import ANIMATION_CLIPS, BoneTransform, SkeletonPose
+
 
 @dataclass
 class Spring1D:
@@ -69,6 +71,7 @@ class RigState:
     mouth: str = "neutral"  # neutral | happy | cat | sleepy | surprised
     blush_alpha: float = 0.0
     active_action: str | None = None
+    pose: SkeletonPose = field(default_factory=SkeletonPose)
     particles: list[Particle] = field(default_factory=list)
 
 
@@ -138,13 +141,22 @@ class CompanionAnimator:
         """Start a one-shot expressive body/limb animation."""
         default_durations = {
             "wave": 2.1,
-            "jump": 0.82,
+            "jump": 0.88,
             "twirl": 1.25,
             "dance": 4.6,
-            "nod": 2.5,
-            "peek": 2.2,
+            "nod": 2.4,
+            "peek": 2.1,
+            "bow": 2.0,
+            "cheer": 2.1,
         }
-        dur = duration if duration is not None else default_durations.get(action, 2.0)
+        if duration is not None:
+            dur = duration
+        elif action in default_durations:
+            dur = default_durations[action]
+        elif action in ANIMATION_CLIPS:
+            dur = ANIMATION_CLIPS[action].duration
+        else:
+            dur = 2.0
         self._action_name = action
         self._action_start = self.time_sec
         self._action_until = self.time_sec + dur
@@ -412,6 +424,73 @@ class CompanionAnimator:
         self.state.arm_right_fwd_deg = arm_r_fwd
         self.state.toast_swing_deg = max(-22.0, min(22.0, self.toast_spring.step(dt, toast_target)))
         self.state.baguette_swing_deg = max(-18.0, min(18.0, self.baguette_spring.step(dt, bag_target)))
+
+        # Build hierarchical skeletal pose from declarative keyframe clips + procedural/spring layers
+        if active_action is not None and active_action in ANIMATION_CLIPS:
+            clip = ANIMATION_CLIPS[active_action]
+            clip_u = (t / max(0.05, clip.duration)) % 1.0 if clip.loop else action_u
+            pose = clip.sample(clip_u)
+            # Smoothly blend out any extra one-shot dance/cheer envelope if needed
+            if active_action == "dance" and self._loop_action != "dance":
+                env = math.sin(action_u * math.pi) ** 0.35
+                pose = SkeletonPose().blend(pose, env)
+        else:
+            pose = SkeletonPose()
+
+        # Root idle yaw (when clip doesn't drive a full 360 twirl)
+        if active_action != "twirl":
+            pose.add("root", rot=(0.0, 0.0 if mood == "sleepy" else math.sin(t * 0.62) * 2.4, 0.0))
+
+        # Breathing & subtle idle posture
+        sy_b = 1.0 + self.state.breath * 0.011
+        sxz_b = 1.0 - self.state.breath * 0.003
+        pose.add("chest", rot=(-self.state.breath * 0.8, 0.0, 0.0), scale=(sxz_b, sy_b, sxz_b))
+
+        if mood == "sleepy":
+            pose.add("spine", rot=(4.5, 0.0, 0.0))
+            pose.add("chest", rot=(5.5, 0.0, 0.0))
+            pose.add("head", rot=(7.0, 0.0, 0.0))
+            pose.add("shoulder_l", rot=(-2.0, 0.0, 3.0))
+            pose.add("elbow_l", rot=(-4.0, 0.0, 3.0))
+            pose.add("shoulder_r", rot=(-4.0, 0.0, -5.0))
+            pose.add("elbow_r", rot=(-4.0, 0.0, -6.0))
+        elif active_action is None:
+            # Subtle living weight-shift & arm sway in idle
+            pose.add("hips", rot=(0.0, 0.0, -idle_sway * 1.6), pos=(idle_sway * 0.06, 0.0, 0.0))
+            pose.add("spine", rot=(0.0, 0.0, idle_sway * 1.4))
+            pose.add("shoulder_l", rot=(arm_l_fwd, 0.0, -arm_l))
+            pose.add("elbow_l", rot=(math.sin(t * 1.3) * 2.0, 0.0, -math.sin(t * 1.65) * 2.0))
+            pose.add("shoulder_r", rot=(arm_r_fwd, 0.0, arm_r))
+            pose.add("elbow_r", rot=(math.sin(t * 1.3 + 0.6) * 2.2, 0.0, math.sin(t * 1.65 + 0.8) * 2.4))
+            pose.add("knee_l", rot=(max(0.0, idle_sway * 3.5), 0.0, 0.0))
+            pose.add("knee_r", rot=(max(0.0, -idle_sway * 3.5), 0.0, 0.0))
+
+        if self._is_dragging:
+            pose.add("shoulder_l", rot=(0.0, 0.0, -(10.0 + math.sin(t * 9.0) * 5.0)))
+            pose.add("elbow_l", rot=(-8.0, 0.0, -8.0 - math.sin(t * 9.0) * 6.0))
+            pose.add("shoulder_r", rot=(0.0, 0.0, 10.0 - math.sin(t * 9.0) * 5.0))
+            pose.add("elbow_r", rot=(6.0, 0.0, 8.0 - math.sin(t * 9.0) * 6.0))
+
+        # Head + neck cursor tracking & tilt
+        pose.add("neck", rot=(self.state.look_y * 2.8, self.state.look_x * 4.2, -self.state.head_tilt_deg * 0.25))
+        pose.add(
+            "head",
+            rot=(self.state.look_y * 4.8, self.state.look_x * 7.5, -self.state.head_tilt_deg * 0.75),
+            pos=(self.state.head_dx * 0.003, -self.state.head_dy * 0.003, 0.0),
+        )
+
+        # Spring-physics driven bones: body drag tilt, skirt, pigtails, toast, baguette, halo
+        pose.add("hips", rot=(0.0, 0.0, -self.state.body_tilt_deg * 0.55))
+        pose.add("spine", rot=(0.0, 0.0, -self.state.body_tilt_deg * 0.45))
+        pose.add("skirt", rot=(0.0, 0.0, self.state.body_tilt_deg * 0.45))
+        pose.add("pigtail_l_1", rot=(math.sin(t * 1.6) * 2.0, 0.0, -self.state.pigtail_left_deg * 0.65))
+        pose.add("pigtail_l_2", rot=(math.sin(t * 1.6 + 0.45) * 2.6, 0.0, -self.state.pigtail_left_deg * 0.55))
+        pose.add("pigtail_r_1", rot=(math.sin(t * 1.6 + 0.5) * 2.0, 0.0, -self.state.pigtail_right_deg * 0.65))
+        pose.add("pigtail_r_2", rot=(math.sin(t * 1.6 + 0.95) * 2.6, 0.0, -self.state.pigtail_right_deg * 0.55))
+        pose.add("toast_bag", rot=(self.state.toast_swing_deg * 0.35, 0.0, self.state.toast_swing_deg))
+        pose.add("baguette", rot=(0.0, 0.0, self.state.baguette_swing_deg))
+        pose.add("halo", rot=(0.0, math.sin(t * 0.85) * 4.5, 0.0), pos=(0.0, -self.state.halo_bob * 0.004, 0.0))
+        self.state.pose = pose
 
         # Blush smoothly fades in/out
         blush_goal = 1.0 if mood == "happy" else (0.55 if mood == "wink" else self._blush_target)
