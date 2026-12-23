@@ -115,12 +115,11 @@ def build_armature(scene: bpy.types.Scene) -> bpy.types.Object:
     rig_obj.select_set(True)
     bpy.context.view_layer.objects.active = rig_obj
 
-    # Blender 4.2 bone collections.
+    # Blender 4.2 bone collections (Main=22, IK=8, Fingers=20 -> 50 bones total).
     bcolls = {
         "Main": arm.collections.new("Main"),
         "IK": arm.collections.new("IK"),
         "Fingers": arm.collections.new("Fingers"),
-        "Secondary": arm.collections.new("Secondary"),
     }
 
     bone_group_map: Dict[str, str] = {}
@@ -157,40 +156,6 @@ def build_armature(scene: bpy.types.Scene) -> bpy.types.Object:
     add_bone("chest", pt(0, 0, 840), pt(0, 0, 625), parent="spine", connect=True, group="Main")
     add_bone("neck", pt(0, 3, 625), pt(0, 3, 520), parent="chest", connect=True, group="Main")
     add_bone("head", pt(0, 3, 520), pt(0, 0, 255), parent="neck", connect=True, group="Main")
-
-    # Head secondary (Secondary)
-    add_bone("halo", pt(0, -109, 240), pt(0, -109, 118), parent="head", group="Secondary")
-    for s, suf in [(1, ".L"), (-1, ".R")]:
-        add_bone(
-            f"twintail_01{suf}",
-            pt(s * 165, 45, 290),
-            pt(s * 230, 50, 440),
-            parent="head",
-            group="Secondary",
-        )
-        add_bone(
-            f"twintail_02{suf}",
-            pt(s * 230, 50, 440),
-            pt(s * 265, 45, 580),
-            parent=f"twintail_01{suf}",
-            connect=True,
-            group="Secondary",
-        )
-        add_bone(
-            f"twintail_03{suf}",
-            pt(s * 265, 45, 580),
-            pt(s * 280, 45, 720),
-            parent=f"twintail_02{suf}",
-            connect=True,
-            group="Secondary",
-        )
-        add_bone(
-            f"sidelock{suf}",
-            pt(s * 106, -38, 395),
-            pt(s * 98, -95, 585),
-            parent="head",
-            group="Secondary",
-        )
 
     # Arms (Main)
     add_bone("shoulder.L", pt(35, 0, 640), pt(145, 2, 650), parent="chest", group="Main")
@@ -256,23 +221,6 @@ def build_armature(scene: bpy.types.Scene) -> bpy.types.Object:
         pe = el + bend * (400.0 * U)
         add_bone(f"pole_elbow{suf}", pe, pe + bend * (60.0 * U), parent="root", deform=False, group="IK")
 
-    # Skirt & Props (Secondary)
-    add_bone("skirt_front", pt(0, -105, 1020), pt(0, -185, 1330), parent="hips", group="Secondary")
-    add_bone("skirt_back", pt(0, 110, 1020), pt(0, 195, 1330), parent="hips", group="Secondary")
-    add_bone("skirt.L", pt(140, 8, 1020), pt(265, 8, 1330), parent="hips", group="Secondary")
-    add_bone("skirt.R", pt(-140, 8, 1020), pt(-265, 8, 1330), parent="hips", group="Secondary")
-    for s, suf in [(1, ".L"), (-1, ".R")]:
-        add_bone(
-            f"hood_cord{suf}",
-            pt(s * 111, -177, 641),
-            pt(s * 133, -178, 786),
-            parent="chest",
-            group="Secondary",
-        )
-    add_bone("bag", pt(-221, -186, 1117), pt(-221, -186, 1230), parent="hips", group="Secondary")
-    add_bone("scabbard", pt(244, -142, 1264), pt(244, -142, 1410), parent="hips", group="Secondary")
-    add_bone("baguette", pt(244, -142, 1140), pt(244, -142, 980), parent="scabbard", group="Secondary")
-
     # Align bone rolls cleanly for arms and legs before computing IK pole angles.
     for suf in (".L", ".R"):
         eb[f"thigh{suf}"].align_roll(Vector((0.0, -1.0, 0.0)))
@@ -288,8 +236,6 @@ def build_armature(scene: bpy.types.Scene) -> bpy.types.Object:
         pb = rig_obj.pose.bones[bname]
         if gname == "IK":
             pb.color.palette = "THEME03"
-        elif gname == "Secondary":
-            pb.color.palette = "THEME06"
         elif bname.endswith(".L"):
             pb.color.palette = "THEME04"
         elif bname.endswith(".R"):
@@ -390,9 +336,55 @@ def build_armature(scene: bpy.types.Scene) -> bpy.types.Object:
     return rig_obj
 
 
+def optimize_geometry() -> None:
+    """Reduce modifier subdivision/bevel and curve tessellation across collections 01-09."""
+    small_detail_curves = {
+        "Tooth",
+        "Rib",
+        "Lace",
+        "Liner",
+        "Light • outline",
+        "Digit",
+        "Half glove",
+        "Fold",
+    }
+    opt_colls = [
+        c for c in bpy.data.collections
+        if any(c.name.startswith(p) for p in ("01", "02", "03", "04", "05", "06", "07", "08", "09"))
+    ]
+    seen = set()
+    for coll in opt_colls:
+        for obj in coll.objects:
+            if obj.name in seen:
+                continue
+            seen.add(obj.name)
+            bn = base_name(obj.name)
+            if obj.type == "MESH":
+                is_heavy_mesh = len(obj.data.vertices) > 10000
+                for mod in list(obj.modifiers):
+                    if mod.type == "SUBSURF":
+                        if is_heavy_mesh:
+                            obj.modifiers.remove(mod)
+                        else:
+                            mod.levels = min(mod.levels, 1)
+                            mod.render_levels = min(mod.render_levels, 1)
+                    elif mod.type == "BEVEL":
+                        if bn == "Pixel":
+                            obj.modifiers.remove(mod)
+                        else:
+                            mod.segments = min(mod.segments, 2)
+                    elif mod.type == "WEIGHTED_NORMAL" and bn == "Pixel":
+                        obj.modifiers.remove(mod)
+            elif obj.type == "CURVE":
+                max_res = 3 if bn in small_detail_curves else 4
+                obj.data.resolution_u = min(obj.data.resolution_u, max_res)
+                obj.data.bevel_resolution = min(obj.data.bevel_resolution, 1)
+
+
 def main() -> None:
     bpy.ops.wm.open_mainfile(filepath=str(SRC_BLEND))
     scene = bpy.context.scene
+    optimize_geometry()
     bpy.context.view_layer.update()
 
     # Build armature first so we can query bone rest positions.
@@ -484,26 +476,6 @@ def main() -> None:
         return obj
 
     # --- Weight functions ---
-
-    def w_twintail(suf: str) -> Callable[[Vector, Tuple[float, float, float]], Dict[str, float]]:
-        def fn(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
-            z = rco[2]
-            t1 = smoothstep(260.0, 340.0, z)
-            t2 = smoothstep(405.0, 475.0, z)
-            t3 = smoothstep(545.0, 615.0, z)
-            return {
-                "head": 1.0 - t1,
-                f"twintail_01{suf}": t1 * (1.0 - t2),
-                f"twintail_02{suf}": t2 * (1.0 - t3),
-                f"twintail_03{suf}": t3,
-            }
-        return fn
-
-    def w_sidelock(suf: str) -> Callable[[Vector, Tuple[float, float, float]], Dict[str, float]]:
-        def fn(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
-            t = smoothstep(420.0, 500.0, rco[2])
-            return {"head": 1.0 - t, f"sidelock{suf}": t}
-        return fn
 
     def w_neck(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
         z = rco[2]
@@ -615,26 +587,6 @@ def main() -> None:
 
         return fn
 
-    def w_skirt(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
-        x, y, z = rco
-        f = smoothstep(995.0, 1140.0, z)
-        w: Dict[str, float] = {"hips": 1.0 - f}
-        if f > 1e-6:
-            ang = math.atan2(x, -y)  # 0 at front (-Y), +pi/2 at +X (.L), pi at back (+Y), -pi/2 at -X (.R)
-            wf = max(0.0, math.cos(ang)) ** 2
-            wb = max(0.0, math.cos(ang - math.pi)) ** 2
-            wl = max(0.0, math.cos(ang - math.pi * 0.5)) ** 2
-            wr = max(0.0, math.cos(ang + math.pi * 0.5)) ** 2
-            s = wf + wb + wl + wr
-            if s > 1e-8:
-                w["skirt_front"] = f * wf / s
-                w["skirt_back"] = f * wb / s
-                w["skirt.L"] = f * wl / s
-                w["skirt.R"] = f * wr / s
-            else:
-                w["hips"] = 1.0
-        return w
-
     def w_leg(suf: str) -> Callable[[Vector, Tuple[float, float, float]], Dict[str, float]]:
         def fn(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
             z = rco[2]
@@ -650,20 +602,14 @@ def main() -> None:
         return fn
 
     def w_sling(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
-        x, _y, z = rco
+        z = rco[2]
         t_cs = smoothstep(750.0, 815.0, z)
         t_sh = smoothstep(935.0, 995.0, z)
-        t_hb = smoothstep(1015.0, 1085.0, z) * smoothstep(-95.0, -165.0, x)
         return {
             "chest": 1.0 - t_cs,
             "spine": t_cs * (1.0 - t_sh),
-            "hips": t_sh * (1.0 - t_hb),
-            "bag": t_hb,
+            "hips": t_sh,
         }
-
-    def w_tether(_wco: Vector, rco: Tuple[float, float, float]) -> Dict[str, float]:
-        t = smoothstep(1030.0, 1130.0, rco[2])
-        return {"hips": 1.0 - t, "scabbard": t}
 
     def closest_finger(obj: bpy.types.Object, fdict: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]]) -> str:
         bmin, bmax = world_bbox(obj)
@@ -712,15 +658,7 @@ def main() -> None:
                 do_bone_parent(obj, "head")
 
             elif cidx == "02":
-                if bn in ("Curl", "Silk"):
-                    if max(abs(rmin[0]), abs(rmax[0])) > 170.0 and rmax[2] > 500.0:
-                        do_skin(obj, w_twintail(suf))
-                    elif rmax[2] > 550.0 and rmin[1] < -40.0:
-                        do_skin(obj, w_sidelock(suf))
-                    else:
-                        do_bone_parent(obj, "head")
-                else:
-                    do_bone_parent(obj, "head")
+                do_bone_parent(obj, "head")
 
             elif cidx == "03":
                 if cz > 520.0:
@@ -729,7 +667,7 @@ def main() -> None:
                     do_bone_parent(obj, "head")
 
             elif cidx == "04":
-                do_bone_parent(obj, "halo")
+                do_bone_parent(obj, "head")
 
             elif cidx == "05":
                 if bn == "Neck":
@@ -738,20 +676,18 @@ def main() -> None:
                     do_skin(obj, w_top)
                 elif bn == "Waist":
                     do_skin(obj, w_waist)
-                elif bn in ("Shell", "Zip", "Tooth", "Pocket", "Hem"):
+                elif bn in ("Shell", "Zip"):
                     do_skin(obj, w_jacket)
+                elif bn in ("Hem", "Pocket", "Tooth"):
+                    do_bone_parent(obj, "chest" if cz < 840.0 else "spine")
                 elif bn == "Rib":
                     if abs(cx) > 250.0:
                         do_bone_parent(obj, f"forearm{suf}")
                     else:
-                        do_skin(obj, w_jacket)
-                elif bn in ("Hood", "Lining", "Hood roll", "Eyelet", "V seam", "Tab"):
+                        do_bone_parent(obj, "chest" if cz < 840.0 else "spine")
+                elif bn in ("Hood", "Lining", "Hood roll", "Eyelet", "V seam", "Tab", "Cord", "Aglet"):
                     do_bone_parent(obj, "chest")
-                elif bn == "Signal":
-                    do_skin(obj, w_arm(suf))
-                elif bn in ("Cord", "Aglet"):
-                    do_bone_parent(obj, f"hood_cord{suf}")
-                elif bn in ("Balloon sleeve", "Luminous tape", "Sleeve print • base") or obj.type == "FONT":
+                elif bn in ("Balloon sleeve", "Luminous tape", "Sleeve print • base", "Signal") or obj.type == "FONT":
                     do_skin(obj, w_arm(suf))
                 elif bn in ("Patch", "Trim", "Label", "Wheat", "Seed"):
                     do_bone_parent(obj, f"upper_arm{suf}")
@@ -772,10 +708,8 @@ def main() -> None:
                     unbound.append(f"{coll.name}/{obj.name}")
 
             elif cidx == "06":
-                if bn in ("Belt", "Pretzel"):
+                if bn in ("Belt", "Pretzel", "Knife pleat", "Fold", "Lining"):
                     do_bone_parent(obj, "hips")
-                elif bn in ("Knife pleat", "Fold", "Lining"):
-                    do_skin(obj, w_skirt)
                 elif bn in ("Thigh", "Stocking", "Garter", "Circuit", "Diode"):
                     do_skin(obj, w_leg(suf))
                 else:
@@ -785,20 +719,12 @@ def main() -> None:
                 do_bone_parent(obj, f"foot{suf}")
 
             elif cidx == "08":
-                if bn in ("Sling", "Sling • rear", "Link"):
+                if bn in ("Sling", "Sling • rear"):
                     do_skin(obj, w_sling)
                 elif bn == "Buckle":
                     do_bone_parent(obj, "chest" if cz < 800.0 else "spine")
-                elif bn in ("D ring", "Lunchbox", "Crust", "Toast", "Screen", "Pixel", "Crumb"):
-                    do_bone_parent(obj, "bag")
-                elif bn in ("Scabbard", "Rim", "Clasp", "Pretzel", "Charging strip"):
-                    do_bone_parent(obj, "scabbard")
-                elif bn in ("Baguette", "Score"):
-                    do_bone_parent(obj, "baguette")
-                elif bn in ("Tether", "Trim"):
-                    do_skin(obj, w_tether)
                 else:
-                    unbound.append(f"{coll.name}/{obj.name}")
+                    do_bone_parent(obj, "hips")
 
     # Re-evaluate depsgraph and verify zero transform drift on bone-parented objects.
     bpy.context.view_layer.update()
@@ -834,12 +760,26 @@ def main() -> None:
     bpy.context.view_layer.objects.active = rig_obj
     bpy.ops.object.mode_set(mode="POSE")
 
+    # Evaluate total scene geometry after optimization.
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    eval_verts = 0
+    eval_polys = 0
+    for obj in bpy.data.objects:
+        if obj.type in ("MESH", "CURVE", "FONT"):
+            ev = obj.evaluated_get(depsgraph)
+            me = ev.to_mesh()
+            eval_verts += len(me.vertices)
+            eval_polys += len(me.polygons)
+            ev.to_mesh_clear()
+
     print("=== RIG SUMMARY ===")
     print(f"Bones: {len(rig_obj.data.bones)}")
     print(f"Bone-parented objects: {len(bone_parented_objs)}")
     print(f"Skinned mesh objects: {len(skinned_objs)}")
     print(f"Unbound objects: {len(unbound)}")
     print(f"Max rest-pose bone-parent drift: {max_drift:.8f} ({worst_obj})")
+    print(f"Evaluated total verts: {eval_verts:,}")
+    print(f"Evaluated total polys: {eval_polys:,}")
     if unbound:
         print("UNBOUND LIST:", unbound)
         raise RuntimeError(f"{len(unbound)} unbound objects remain!")
@@ -848,7 +788,8 @@ def main() -> None:
 
     bpy.context.preferences.filepaths.save_version = 0
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT_BLEND), compress=True)
-    print(f"Saved: {OUT_BLEND}")
+    size_mb = OUT_BLEND.stat().st_size / (1024.0 * 1024.0)
+    print(f"Saved: {OUT_BLEND} ({size_mb:.2f} MB)")
 
 
 if __name__ == "__main__":
