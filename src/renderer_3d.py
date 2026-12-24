@@ -657,28 +657,37 @@ class Character3DRenderer:
             if mood in ("happy", "sleepy") or (mood == "wink" and name == "part_iris_right") or state.blink >= 0.72:
                 visible = False
             else:
-                mat.translate(state.look_x * 0.015, -state.look_y * 0.014, 0.0)
+                # Orbit iris around head curvature center (0, py, 0) so curved iris tracks curved sclera without clipping
+                px, py, pz = node.translation
+                mat = QMatrix4x4()
+                mat.translate(0.0, py, 0.0)
+                mat.rotate(state.look_x * 2.4, 0.0, 1.0, 0.0)
+                mat.rotate(state.look_y * 2.1, 1.0, 0.0, 0.0)
+                mat.translate(px, 0.0, pz + 0.0028)
                 if mood == "surprised":
                     mat.scale(0.86, 0.86, 1.0)
-        elif name == "part_eyelid_left":
-            amt = 0.0 if mood == "happy" else (1.0 if mood == "sleepy" else state.blink)
-            if amt <= 0.02:
+        elif name in ("part_eyelid_patch_left", "part_eyelid_patch_right"):
+            is_right = name.endswith("_right")
+            amt = 0.0 if mood == "happy" else (1.0 if (mood == "sleepy" or (is_right and mood == "wink")) else state.blink)
+            if amt <= 0.02 or amt >= 0.72:
                 visible = False
             else:
-                mat.translate(0.0, 0.0, 0.018)
+                mat.translate(0.0, 0.0, 0.014)
                 mat.scale(1.04, amt, 1.0)
-        elif name == "part_eyelid_right":
-            amt = 0.0 if mood == "happy" else (1.0 if mood in ("wink", "sleepy") else state.blink)
+        elif name in ("part_eyelid_left", "part_eyelid_right"):
+            is_right = name.endswith("_right")
+            amt = 0.0 if mood == "happy" else (1.0 if (mood == "sleepy" or (is_right and mood == "wink")) else state.blink)
             if amt <= 0.02:
                 visible = False
-            else:
+            elif amt < 0.72:
                 mat.translate(0.0, 0.0, 0.018)
                 mat.scale(1.04, amt, 1.0)
+            else:
+                mat.scale(1.02, 1.0, 1.0)
         elif name in ("part_eye_happy_left", "part_eye_happy_right"):
             visible = mood == "happy"
             if visible:
-                mat.translate(0.0, 0.0, 0.016)
-                mat.scale(1.04, 1.0, 1.0)
+                mat.scale(1.02, 1.0, 1.0)
         elif name == "part_mouth_open":
             if state.mouth in ("neutral", "sleepy"):
                 visible = False
@@ -729,7 +738,8 @@ class Character3DRenderer:
             self._prog_main.setUniformValue(um["uModel"], world_mat)
             self._prog_main.setUniformValue(um["uNormalMat"], world_mat.normalMatrix())
             prims = self._mesh_primitives.get(node.mesh_idx, [])
-            self._draw_prim_list(prims, blush_boost=0.0)
+            blush = state.blush_alpha if node.name.startswith("part_eyelid_patch_") else 0.0
+            self._draw_prim_list(prims, blush_boost=blush)
 
         for child_idx in node.children:
             self._draw_facial_recursive(child_idx, world_mat, state)

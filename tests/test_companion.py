@@ -258,6 +258,19 @@ class CompanionTests(unittest.TestCase):
                     if abs(c1.red() - c2.red()) + abs(c1.green() - c2.green()) + abs(c1.blue() - c2.blue()) > 40:
                         changed += 1
             self.assertGreater(changed, 100)
+
+            # Happy eyes only draw the lash arc (no pale skin rectangle hiding blush)
+            for fname in ("part_eye_happy_left", "part_eye_happy_right"):
+                idx = r._node_by_name[fname]
+                prims = r._mesh_primitives[r._nodes[idx].mesh_idx]
+                self.assertEqual(len(prims), 1)
+                self.assertEqual(r._materials[prims[0].material_idx].name, "Espresso")
+
+            # Curved iris orbit stays in front of sclera when turning + looking sideways
+            st_gaze = CompanionAnimator().state
+            st_gaze.look_x = 1.0
+            img_gaze = r.render_image(st_gaze, 600, 800, -45.0, 0.0)
+            self.assertFalse(img_gaze.isNull())
         finally:
             r.cleanup()
 

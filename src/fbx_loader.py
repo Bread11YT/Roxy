@@ -625,17 +625,36 @@ def _merge_primitives(raw_list: list[tuple[LoadedPrimitive, ...]] | list[LoadedP
 def _build_procedural_facial_parts(
     head_pos: tuple[float, float, float],
     mat_index_by_name: dict[str, int],
+    face_pos: np.ndarray | None = None,
+    face_col: np.ndarray | None = None,
 ) -> dict[str, LoadedFacialPart]:
     """Synthesize eyelid blink patches, happy ^ ^ eyes, and closed mouth matching Roxy's face surface."""
-    skin_mat = mat_index_by_name.get("Peach porcelain", 0)
+    skin_mat = mat_index_by_name.get("Airbrush • blush", mat_index_by_name.get("Peach porcelain", 0))
     ink_mat = mat_index_by_name.get("Espresso", 0)
 
-    def _make_prim(pos: np.ndarray, norm: np.ndarray, idx: np.ndarray, pivot: np.ndarray, mat_idx: int) -> LoadedPrimitive:
+    def _sample_face_colors(pos: np.ndarray) -> np.ndarray:
+        n = len(pos)
+        if face_pos is None or face_col is None or len(face_pos) == 0:
+            return np.ones((n, 4), dtype=np.float32)
+        # Match nearest front-facing skin vertex colors so mid-blink eyelids blend seamlessly
+        diffs = pos[:, None, :] - face_pos[None, :, :]
+        d2 = np.sum(diffs * diffs, axis=2)
+        nearest = np.argmin(d2, axis=1)
+        return face_col[nearest].astype(np.float32, copy=True)
+
+    def _make_prim(
+        pos: np.ndarray,
+        norm: np.ndarray,
+        idx: np.ndarray,
+        pivot: np.ndarray,
+        mat_idx: int,
+        col: np.ndarray | None = None,
+    ) -> LoadedPrimitive:
         n = len(pos)
         return LoadedPrimitive(
             pos=(pos - pivot[None, :]).astype(np.float32),
             norm=norm.astype(np.float32),
-            col=np.ones((n, 4), dtype=np.float32),
+            col=col if col is not None else np.ones((n, 4), dtype=np.float32),
             joints=np.zeros((n, 4), dtype=np.float32),
             weights=np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (n, 1)),
             indices=idx.astype(np.uint32),
@@ -646,11 +665,20 @@ def _build_procedural_facial_parts(
     hx, hy, hz = head_pos
     parts: dict[str, LoadedFacialPart] = {}
 
-    for side, key in ((-1, "part_eyelid_left"), (1, "part_eyelid_right")):
-        pivot = _roxy_to_yup(side * 56.0, _face_y(side * 56.0, 397.0) - 9.2, 397.0)
+    for side, patch_key, lash_key in (
+        (-1, "part_eyelid_patch_left", "part_eyelid_left"),
+        (1, "part_eyelid_patch_right", "part_eyelid_right"),
+    ):
+        pivot = _roxy_to_yup(side * 56.0, _face_y(side * 56.0, 397.0) - 2.4, 397.0)
         xs = [side * (26.0 + (99.0 - 26.0) * j / 14.0) for j in range(15)]
         zs = [397.0 + (457.0 - 397.0) * i / 10.0 for i in range(11)]
-        p_pos, p_norm, p_idx = _build_grid_patch(xs, zs, -9.2)
+        p_pos, p_norm, p_idx = _build_grid_patch(xs, zs, -7.8)
+        p_col = _sample_face_colors(p_pos)
+        parts[patch_key] = LoadedFacialPart(
+            name=patch_key,
+            pivot_rel_head=(float(pivot[0] - hx), float(pivot[1] - hy), float(pivot[2] - hz)),
+            primitives=[_make_prim(p_pos, p_norm, p_idx, pivot, skin_mat, col=p_col)],
+        )
 
         lash_pts = []
         for j in range(7):
@@ -658,38 +686,28 @@ def _build_procedural_facial_parts(
             x = side * (29.0 + (95.0 - 29.0) * u)
             z = 454.0 - 5.0 * math.sin(u * math.pi)
             r = 0.55 + 0.65 * math.sin(u * math.pi)
-            lash_pts.append((x, _face_y(x, z) - 10.1, z, r))
+            lash_pts.append((x, _face_y(x, z) - 2.4, z, r))
         l_pos, l_norm, l_idx = _build_tube_mesh(lash_pts, 3.8)
-        parts[key] = LoadedFacialPart(
-            name=key,
+        parts[lash_key] = LoadedFacialPart(
+            name=lash_key,
             pivot_rel_head=(float(pivot[0] - hx), float(pivot[1] - hy), float(pivot[2] - hz)),
-            primitives=[
-                _make_prim(p_pos, p_norm, p_idx, pivot, skin_mat),
-                _make_prim(l_pos, l_norm, l_idx, pivot, ink_mat),
-            ],
+            primitives=[_make_prim(l_pos, l_norm, l_idx, pivot, ink_mat)],
         )
 
     for side, key in ((-1, "part_eye_happy_left"), (1, "part_eye_happy_right")):
-        pivot = _roxy_to_yup(side * 56.0, _face_y(side * 56.0, 425.0) - 9.3, 425.0)
-        xs = [side * (25.0 + (100.0 - 25.0) * j / 14.0) for j in range(15)]
-        zs = [396.0 + (458.0 - 396.0) * i / 10.0 for i in range(11)]
-        c_pos, c_norm, c_idx = _build_grid_patch(xs, zs, -9.3)
-
+        pivot = _roxy_to_yup(side * 56.0, _face_y(side * 56.0, 425.0) - 2.4, 425.0)
         arc_pts = []
         for j in range(9):
             u = j / 8.0
             x = side * (30.0 + (94.0 - 30.0) * u)
             z = 432.0 - 20.0 * (math.sin(u * math.pi) ** 0.85)
             r = 0.45 + 0.85 * math.sin(u * math.pi)
-            arc_pts.append((x, _face_y(x, z) - 10.3, z, r))
+            arc_pts.append((x, _face_y(x, z) - 2.4, z, r))
         a_pos, a_norm, a_idx = _build_tube_mesh(arc_pts, 4.4)
         parts[key] = LoadedFacialPart(
             name=key,
             pivot_rel_head=(float(pivot[0] - hx), float(pivot[1] - hy), float(pivot[2] - hz)),
-            primitives=[
-                _make_prim(c_pos, c_norm, c_idx, pivot, skin_mat),
-                _make_prim(a_pos, a_norm, a_idx, pivot, ink_mat),
-            ],
+            primitives=[_make_prim(a_pos, a_norm, a_idx, pivot, ink_mat)],
         )
 
     m_pivot = np.array([0.0, 5.12, 0.35], dtype=np.float32)
@@ -1163,7 +1181,18 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
             primitives=_merge_primitives(prims),
         )
 
-    facial_parts.update(_build_procedural_facial_parts(head_p, mat_idx_by_name))
+    face_front_pos = None
+    face_front_col = None
+    face_prims = [p for p in body_raw if p.is_face and p.material_idx == mat_idx_by_name.get("Airbrush • blush", -1)]
+    if face_prims:
+        fp_pos = np.vstack([p.pos for p in face_prims])
+        fp_col = np.vstack([p.col for p in face_prims])
+        f_mask = (fp_pos[:, 2] > 0.15) & (fp_pos[:, 1] > 4.95) & (fp_pos[:, 1] < 5.55)
+        if np.any(f_mask):
+            face_front_pos = fp_pos[f_mask]
+            face_front_col = fp_col[f_mask]
+
+    facial_parts.update(_build_procedural_facial_parts(head_p, mat_idx_by_name, face_front_pos, face_front_col))
 
     part_anchors = {
         "head_top": (0.0, 1.32, 0.15),
