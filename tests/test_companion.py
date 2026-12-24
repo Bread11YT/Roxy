@@ -481,20 +481,27 @@ class CompanionTests(unittest.TestCase):
             m_end = analyzer.process_samples(silence, 0.02)
         self.assertFalse(m_end.active)
 
-        # Animator reacts to music beats in dance/auto vs nod mode
+        # Bundled VRMA pack replaces basic procedural dance clip
+        self.assertIn("vrma_peace", ANIMATION_CLIPS)
+        self.assertGreater(ANIMATION_CLIPS["dance"].duration, 8.0)
+        self.assertTrue(ANIMATION_CLIPS["dance"].loop)
+
+        # Animator reacts to music beats in dance/auto (VRMA mocap) vs nod mode
         anim = CompanionAnimator()
         anim.set_music_state(active=True, energy=0.8, bass=0.9, mid=0.7, high=0.5, beat_pulse=1.0, beat_count=1, style="dance")
         for _ in range(30):
             st_dance = anim.step(1 / 60)
         self.assertGreater(abs(st_dance.pigtail_left_deg), 0.1)
         self.assertGreater(st_dance.body_jump, 0.0)
-        self.assertLess(min(st_dance.arm_left_fwd_deg, st_dance.arm_right_fwd_deg), -10.0)
+        self.assertTrue(anim._was_music_vrma)
+        self.assertIn("leftUpperLeg", st_dance.pose.bones)
 
         anim_nod = CompanionAnimator()
         anim_nod.set_music_state(active=True, energy=0.8, bass=0.9, mid=0.7, high=0.5, beat_pulse=1.0, beat_count=1, style="nod")
         for _ in range(30):
             st_nod = anim_nod.step(1 / 60)
         self.assertGreater(abs(st_nod.pigtail_left_deg), 0.1)
+        self.assertFalse(anim_nod._was_music_vrma)
         self.assertGreater(st_nod.arm_left_fwd_deg, -7.5)
         self.assertGreater(st_nod.arm_right_fwd_deg, -7.5)
 

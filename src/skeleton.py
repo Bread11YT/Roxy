@@ -1594,6 +1594,14 @@ _VRMA_PACK_FILES: tuple[tuple[str, str], ...] = (
     ("vrma_squat", "VRMA_07.vrma"),
 )
 
+VRMA_DANCE_KEYS: tuple[str, ...] = (
+    "vrma_peace",
+    "vrma_show",
+    "vrma_model",
+    "vrma_spin",
+    "vrma_squat",
+)
+
 
 def register_bundled_vrma_clips() -> None:
     """Load extracted `.vrma` motion pack clips from `assets/animations/` into `ANIMATION_CLIPS`."""
@@ -1610,6 +1618,15 @@ def register_bundled_vrma_clips() -> None:
                 ANIMATION_CLIPS[key] = next(iter(loaded.values()))
         except Exception:
             pass
+    # Replace the basic procedural 'dance' loop with real mocap from VRMA_MotionPack
+    if "vrma_peace" in ANIMATION_CLIPS:
+        src = ANIMATION_CLIPS["vrma_peace"]
+        ANIMATION_CLIPS["dance"] = BoneClip(
+            duration=src.duration,
+            keyframes=src.keyframes,
+            loop=True,
+            smooth=src.smooth,
+        )
 
 
 register_bundled_vrma_clips()

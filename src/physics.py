@@ -6,7 +6,7 @@ import math
 import random
 from dataclasses import dataclass, field
 
-from .skeleton import ANIMATION_CLIPS, SkeletonPose
+from .skeleton import ANIMATION_CLIPS, VRMA_DANCE_KEYS, SkeletonPose
 
 
 @dataclass
@@ -139,6 +139,10 @@ class CompanionAnimator:
         self._music_mix: float = 0.0
         self._music_dance_mix: float = 0.0
         self._next_music_note_t: float = 0.0
+        self._music_vrma_keys: tuple[str, ...] = tuple(k for k in VRMA_DANCE_KEYS if k in ANIMATION_CLIPS)
+        self._music_vrma_idx: int = 0
+        self._music_vrma_t: float = 0.0
+        self._was_music_vrma: bool = False
 
     def set_forced_mood(self, mood: str) -> None:
         self._forced_mood = mood
@@ -166,7 +170,6 @@ class CompanionAnimator:
             "wave": 2.1,
             "jump": 0.88,
             "twirl": 1.25,
-            "dance": 4.6,
             "nod": 2.4,
             "peek": 2.1,
             "bow": 2.0,
@@ -590,9 +593,37 @@ class CompanionAnimator:
         self.state.baguette_swing_deg = max(-18.0, min(18.0, self.baguette_spring.step(dt, bag_target)))
 
         # Build humanoid skeletal pose from declarative keyframe clips + procedural/spring layers
+        use_music_vrma = (
+            active_action is None
+            and mood != "sleepy"
+            and not self._is_dragging
+            and bool(self._music_vrma_keys)
+            and self._music_mix > 0.25
+            and (self._music_style == "dance" or (self._music_style == "auto" and self._music_dance_mix > 0.35))
+        )
+        if use_music_vrma != self._was_music_vrma:
+            self._transition_pose = self.state.pose
+            self._transition_start = t - dt
+            if use_music_vrma:
+                self._music_vrma_t = 0.0
+            self._was_music_vrma = use_music_vrma
+
         if active_action is not None and active_action in ANIMATION_CLIPS:
             clip = ANIMATION_CLIPS[active_action]
             clip_u = (t / max(0.05, clip.duration)) % 1.0 if clip.loop else action_u
+            pose = clip.sample(clip_u)
+        elif use_music_vrma:
+            clip_key = self._music_vrma_keys[self._music_vrma_idx]
+            clip = ANIMATION_CLIPS[clip_key]
+            speed = 0.88 + 0.45 * self._music_energy + 0.25 * self._music_beat_pulse
+            self._music_vrma_t += dt * speed
+            if self._music_vrma_t >= clip.duration:
+                self._music_vrma_t = 0.0
+                self._music_vrma_idx = (self._music_vrma_idx + 1) % len(self._music_vrma_keys)
+                self._transition_pose = self.state.pose
+                self._transition_start = t - dt
+                clip = ANIMATION_CLIPS[self._music_vrma_keys[self._music_vrma_idx]]
+            clip_u = max(0.0, min(1.0, self._music_vrma_t / max(0.05, clip.duration)))
             pose = clip.sample(clip_u)
         else:
             pose = SkeletonPose()
@@ -600,6 +631,8 @@ class CompanionAnimator:
         if active_action == "twirl":
             # Ease the whole turn once, without braking at each body keyframe.
             pose.set("root", rot=(0.0, body_yaw_off, 0.0))
+        elif use_music_vrma:
+            pose.add("root", rot=(0.0, math.sin(t * 0.62) * 2.0, 0.0))
         else:
             pose.add("root", rot=(0.0, body_yaw_off, 0.0))
 
@@ -615,7 +648,7 @@ class CompanionAnimator:
             pose.add("rightLowerArm", rot=(-4.0, 0.0, -4.0))
             pose.add("leftUpperArm", rot=(-6.0, 0.0, -7.0))
             pose.add("leftLowerArm", rot=(-4.0, 0.0, 4.0))
-        elif active_action is None:
+        elif active_action is None and not use_music_vrma:
             pose.add("hips", rot=(0.0, 0.0, -idle_sway * 1.6), pos=(idle_sway * 0.06, 0.0, 0.0))
             pose.add("spine", rot=(0.0, 0.0, idle_sway * 1.4))
             pose.add("rightUpperArm", rot=(arm_l_fwd, 0.0, -arm_l))
