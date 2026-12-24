@@ -1103,22 +1103,8 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
                 joints[:, 0], joints[:, 1] = float(i_hips), float(i_skirt)
                 weights[:, 0], weights[:, 1] = 1.0 - w_sk, w_sk
             elif parent_canon == "hips" and bname in _TOAST_BAG_BASES:
-                i_toast = bone_index_by_name["toastBag"]
-                i_spine = bone_index_by_name.get("spine", bone_index_by_name["hips"])
-                if bname == "Link":
-                    if mname == "Link":
-                        # Upper/back crossbody strap stays anchored to torso while D-ring end follows toastBag
-                        w_bag_y = 1.0 - _smoothstep_arr(u_pos[:, 1], 3.50, 3.64)
-                        w_bag_z = _smoothstep_arr(u_pos[:, 2], 0.36, 0.50)
-                        w_bag = np.clip(w_bag_y * w_bag_z, 0.0, 1.0)
-                    else:
-                        # Inner chest link: attached to torso at x >= -0.32, follows D-ring.001 at x <= -0.40
-                        w_bag = 1.0 - _smoothstep_arr(u_pos[:, 0], -0.42, -0.28)
-                    joints[:, 0], joints[:, 1] = float(i_spine), float(i_toast)
-                    weights[:, 0], weights[:, 1] = 1.0 - w_bag, w_bag
-                else:
-                    joints[:, 0] = float(i_toast)
-                    weights[:, 0] = 1.0
+                joints[:, 0] = float(bone_index_by_name["toastBag"])
+                weights[:, 0] = 1.0
             elif parent_canon == "hips" and (bname in _BAGUETTE_BASES or mname in ("Pretzel.001", "Trim.002")):
                 joints[:, 0] = float(bone_index_by_name["baguette"])
                 weights[:, 0] = 1.0

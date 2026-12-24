@@ -6,9 +6,7 @@ import math
 import random
 from dataclasses import dataclass, field
 
-import numpy as np
-
-from .skeleton import ANIMATION_CLIPS, VRMA_DANCE_KEYS, Skeleton, SkeletonPose
+from .skeleton import ANIMATION_CLIPS, VRMA_DANCE_KEYS, SkeletonPose
 
 
 @dataclass
@@ -68,8 +66,6 @@ class RigState:
     arm_right_elbow_fwd_deg: float = 0.0
     arm_right_wrist_deg: float = 0.0
     toast_swing_deg: float = 0.0
-    toast_swing_x_deg: float = 0.0
-    toast_twist_deg: float = 0.0
     baguette_swing_deg: float = 0.0
     pigtail_left_deg: float = 0.0
     pigtail_right_deg: float = 0.0
@@ -94,17 +90,10 @@ class CompanionAnimator:
         self.pigtail_l = Spring1D(stiffness=115.0, damping=6.2)
         self.pigtail_r = Spring1D(stiffness=115.0, damping=6.2)
         self.body_spring = Spring1D(stiffness=160.0, damping=11.0)
-        self.toast_spring = Spring1D(stiffness=95.0, damping=3.8)
-        self.toast_fwd_spring = Spring1D(stiffness=105.0, damping=4.2)
-        self.toast_twist_spring = Spring1D(stiffness=115.0, damping=4.6)
+        self.toast_spring = Spring1D(stiffness=135.0, damping=5.8)
         self.baguette_spring = Spring1D(stiffness=145.0, damping=6.5)
         self.music_nod_spring = Spring1D(stiffness=185.0, damping=11.5)
         self.music_bounce_spring = Spring1D(stiffness=170.0, damping=10.5)
-        self._kinematics_skel = Skeleton()
-        self._prev_hips_world_x: float = 0.0
-        self._prev_hips_world_y: float = 3.3
-        self._prev_hips_yaw: float = 0.0
-        self._prev_toast_pen: float = 0.0
 
         self._target_look_x: float = 0.0
         self._target_look_y: float = 0.0
@@ -220,9 +209,7 @@ class CompanionAnimator:
     def kick_accessory(self, zone: str) -> None:
         """Add lively spring impulse when clicking toast bag or baguette."""
         if zone == "toast":
-            self.toast_spring.velocity += random.choice((-115.0, 115.0))
-            self.toast_fwd_spring.velocity += -125.0
-            self.toast_twist_spring.velocity += random.choice((-95.0, 95.0))
+            self.toast_spring.velocity += random.choice((-95.0, 95.0))
         elif zone == "baguette":
             self.baguette_spring.velocity += random.choice((-80.0, 80.0))
 
@@ -283,105 +270,6 @@ class CompanionAnimator:
                         count=1,
                     )
 
-    @staticmethod
-    def _seg_closest_point(a: np.ndarray, b: np.ndarray, p: np.ndarray) -> tuple[float, np.ndarray]:
-        ab = b - a
-        denom = float(np.dot(ab, ab))
-        u = float(np.clip(np.dot(p - a, ab) / max(1e-8, denom), 0.0, 1.0))
-        c = a + u * ab
-        return float(np.linalg.norm(p - c)), c
-
-    def _compute_toast_dynamics(
-        self,
-        pose: SkeletonPose,
-        dt: float,
-        toast_target_z: float,
-        toast_target_x: float,
-    ) -> tuple[float, float, float]:
-        """Compute body-inertia impulses and arm/thigh collision deflection for toastBag."""
-        wm, _ = self._kinematics_skel.compute_transforms(pose)
-        skel = self._kinematics_skel
-        hips_i = skel.index_of("hips")
-        hips_m = wm[hips_i]
-
-        # 1. Inertial swing from hips translation & yaw velocity (drives lively sway in all animations)
-        hx = float(hips_m[0, 3])
-        hy = float(hips_m[1, 3])
-        hyaw = math.degrees(math.atan2(float(hips_m[0, 2]), float(hips_m[2, 2])))
-        dyaw = ((hyaw - self._prev_hips_yaw + 180.0) % 360.0) - 180.0
-        vx_hips = (hx - self._prev_hips_world_x) / dt
-        vy_hips = (hy - self._prev_hips_world_y) / dt
-        vyaw = dyaw / dt
-        self._prev_hips_world_x = hx
-        self._prev_hips_world_y = hy
-        self._prev_hips_yaw = hyaw
-
-        self.toast_spring.velocity += max(-120.0, min(120.0, -vx_hips * 22.0 + vyaw * 0.45)) * dt * 10.0
-        self.toast_fwd_spring.velocity += max(-120.0, min(120.0, -abs(vyaw) * 0.35 + vy_hips * 24.0)) * dt * 10.0
-        self.toast_twist_spring.velocity += max(-90.0, min(90.0, -vyaw * 0.35)) * dt * 10.0
-        self.baguette_spring.velocity += max(-90.0, min(90.0, -vx_hips * 16.0 - vyaw * 0.32)) * dt * 10.0
-
-        # 2. Arm & thigh collision avoidance in hips-local space so limbs never clip through toastBag
-        hinv = np.linalg.inv(hips_m)
-
-        def _in_hips(bname: str, local: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> np.ndarray:
-            idx = skel.index_of(bname)
-            m = wm[idx]
-            pw = m[:3, :3] @ np.array(local, dtype=np.float32) + m[:3, 3]
-            return (hinv[:3, :3] @ pw + hinv[:3, 3]).astype(np.float32)
-
-        bag_rest = np.array([-0.68, -0.05, 0.70], dtype=np.float32)
-        ru = _in_hips("rightUpperArm")
-        rl = _in_hips("rightLowerArm")
-        rh = _in_hips("rightHand")
-        rtip = _in_hips("rightHand", (-0.13, -0.10, 0.05))
-        lu = _in_hips("leftUpperArm")
-        ll = _in_hips("leftLowerArm")
-        lh = _in_hips("leftHand")
-        ltip = _in_hips("leftHand", (0.13, -0.10, 0.05))
-        rleg_t = _in_hips("rightUpperLeg")
-        rleg_k = _in_hips("rightLowerLeg")
-
-        segments = (
-            (ru, rl, 0.37),
-            (rl, rh, 0.43),
-            (rh, rtip, 0.41),
-            (ll, lh, 0.40),
-            (lh, ltip, 0.38),
-            (rleg_t, rleg_k, 0.34),
-        )
-        best_pen = 0.0
-        best_push = np.zeros(3, dtype=np.float32)
-        for a, b, clear_r in segments:
-            d, c = self._seg_closest_point(a, b, bag_rest)
-            pen = clear_r - d
-            if pen > best_pen:
-                best_pen = pen
-                vec = bag_rest - c
-                nrm = float(np.linalg.norm(vec))
-                best_push = (vec / nrm) if nrm > 1e-4 else np.array([-0.7, 0.0, 0.7], dtype=np.float32)
-
-        col_z = 0.0
-        col_x = 0.0
-        col_y = 0.0
-        if best_pen > 0.0:
-            # Swing bag outward (-Z rot) and moderately forward (-X rot) away from the colliding limb
-            out_bias = float(best_push[0])
-            fwd_bias = max(0.30, float(best_push[2]) * 0.70 + 0.30)
-            col_z = max(-38.0, min(14.0, (out_bias * 0.75 - 0.55) * best_pen * 140.0))
-            col_x = max(-34.0, -fwd_bias * best_pen * 115.0)
-            col_y = max(-22.0, min(22.0, -out_bias * best_pen * 65.0))
-            if best_pen > self._prev_toast_pen + 0.015:
-                bump = min(1.0, (best_pen - self._prev_toast_pen) * 14.0)
-                self.toast_spring.velocity += (col_z - self.toast_spring.value) * 3.5 * bump
-                self.toast_fwd_spring.velocity += (col_x - self.toast_fwd_spring.value) * 3.5 * bump
-        self._prev_toast_pen = best_pen
-
-        sz = max(-42.0, min(32.0, self.toast_spring.step(dt, toast_target_z + col_z)))
-        sx = max(-48.0, min(22.0, self.toast_fwd_spring.step(dt, toast_target_x + col_x)))
-        sy = max(-28.0, min(28.0, self.toast_twist_spring.step(dt, col_y)))
-        return sx, sy, sz
-
     def apply_drag_velocity(self, vx_px_per_sec: float, vy_px_per_sec: float) -> None:
         """Apply horizontal/vertical drag impulse to hair and body tilt."""
         # Clamp impulse so dragging feels lively without spinning out
@@ -390,9 +278,7 @@ class CompanionAnimator:
         self.pigtail_l.velocity += -imp_x * 0.55 - imp_y * 0.20
         self.pigtail_r.velocity += -imp_x * 0.55 + imp_y * 0.20
         self.body_spring.velocity += imp_x * 0.16
-        self.toast_spring.velocity += -imp_x * 0.42
-        self.toast_fwd_spring.velocity += -abs(imp_x) * 0.18 - imp_y * 0.25
-        self.toast_twist_spring.velocity += imp_x * 0.22
+        self.toast_spring.velocity += -imp_x * 0.32
         self.baguette_spring.velocity += -imp_x * 0.24
 
     def spawn_burst(self, kind: str, cx: float, cy: float, count: int = 5) -> None:
@@ -538,12 +424,7 @@ class CompanionAnimator:
             arm_r_fwd = -5.0 + math.sin(t * 1.15 + 0.4) * 2.0
 
         pt_dance_impulse = 0.0
-        if mood == "sleepy":
-            toast_target = 0.0
-            toast_fwd_target = 0.0
-        else:
-            toast_target = -idle_sway * 3.8 + math.sin(t * 1.65 - 0.7) * 2.2 + math.sin(t * 0.9 - 0.4) * 2.4
-            toast_fwd_target = math.sin(t * 1.65 - 0.2) * 1.8 - abs(idle_sway) * 1.5
+        toast_target = -idle_sway * 2.2
         bag_target = -idle_sway * 1.6
         arm_l_elbow = 4.0
         arm_l_elbow_fwd = -6.0
@@ -708,6 +589,7 @@ class CompanionAnimator:
         self.state.arm_right_elbow_deg = arm_r_elbow
         self.state.arm_right_elbow_fwd_deg = arm_r_elbow_fwd
         self.state.arm_right_wrist_deg = arm_r_wrist
+        self.state.toast_swing_deg = max(-22.0, min(22.0, self.toast_spring.step(dt, toast_target)))
         self.state.baguette_swing_deg = max(-18.0, min(18.0, self.baguette_spring.step(dt, bag_target)))
 
         # Build humanoid skeletal pose from declarative keyframe clips + procedural/spring layers
@@ -813,12 +695,7 @@ class CompanionAnimator:
         pose.add("rightPigtail2", rot=(math.sin(t * 1.6 + 0.45) * 2.6, 0.0, -self.state.pigtail_left_deg * 0.55))
         pose.add("leftPigtail1", rot=(math.sin(t * 1.6 + 0.5) * 2.0, 0.0, -self.state.pigtail_right_deg * 0.65))
         pose.add("leftPigtail2", rot=(math.sin(t * 1.6 + 0.95) * 2.6, 0.0, -self.state.pigtail_right_deg * 0.55))
-
-        tx_deg, ty_deg, tz_deg = self._compute_toast_dynamics(pose, dt, toast_target, toast_fwd_target)
-        self.state.toast_swing_x_deg = tx_deg
-        self.state.toast_twist_deg = ty_deg
-        self.state.toast_swing_deg = tz_deg
-        pose.add("toastBag", rot=(tx_deg, ty_deg, tz_deg))
+        pose.add("toastBag", rot=(self.state.toast_swing_deg * 0.35, 0.0, self.state.toast_swing_deg))
         pose.add("baguette", rot=(0.0, 0.0, self.state.baguette_swing_deg))
         pose.add("halo", rot=(0.0, math.sin(t * 0.85) * 4.5, 0.0), pos=(0.0, -self.state.halo_bob * 0.004, 0.0))
         if self._transition_pose is not None:

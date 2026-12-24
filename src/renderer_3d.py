@@ -631,7 +631,7 @@ class Character3DRenderer:
         pose.set("leftUpperArm", rot=(state.arm_right_fwd_deg, 0.0, state.arm_right_deg))
         pose.set("leftLowerArm", rot=(state.arm_right_elbow_fwd_deg, 0.0, state.arm_right_elbow_deg))
         pose.set("leftHand", rot=(0.0, 0.0, state.arm_right_wrist_deg))
-        pose.set("toastBag", rot=(state.toast_swing_x_deg, state.toast_twist_deg, state.toast_swing_deg))
+        pose.set("toastBag", rot=(state.toast_swing_deg * 0.35, 0.0, state.toast_swing_deg))
         pose.set("baguette", rot=(0.0, 0.0, state.baguette_swing_deg))
         pose.set(
             "head",

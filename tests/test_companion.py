@@ -89,20 +89,6 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(st_dance.active_action, "dance")
         anim.set_loop_action(None)
 
-        # Toast bag responds to kick in 3D and deflects away from right arm in vrma_model
-        anim_bag = CompanionAnimator()
-        anim_bag.kick_accessory("toast")
-        for _ in range(10):
-            st_kick = anim_bag.step(1 / 60)
-        self.assertLess(st_kick.toast_swing_x_deg, -2.0)
-
-        anim_col = CompanionAnimator()
-        anim_col.trigger_action("vrma_model")
-        for _ in range(38):
-            st_col = anim_col.step(1 / 60)
-        self.assertLess(st_col.toast_swing_deg, -10.0)
-        self.assertLess(st_col.toast_swing_x_deg, -10.0)
-
     def test_rig_renderer_and_visual_sheet(self) -> None:
         renderer = CharacterRigRenderer()
         self.assertEqual(renderer.hit_zone(QPointF(432, 180)), "head")
@@ -285,6 +271,23 @@ class CompanionTests(unittest.TestCase):
             st_gaze.look_x = 1.0
             img_gaze = r.render_image(st_gaze, 600, 800, -45.0, 0.0)
             self.assertFalse(img_gaze.isNull())
+
+            # Skinned sclera must follow posed head rotation so irises remain visible
+            anim_tilt = CompanionAnimator()
+            anim_tilt.set_gaze_target(0.6, -0.5)
+            for _ in range(30):
+                st_tilt = anim_tilt.step(1 / 60)
+            img_tilt = r.render_image(st_tilt, 420, 560, -15.0, 0.0)
+            eye_t = r.eye_center_canvas()
+            tx = int(round(eye_t.x() * 420 / r.canvas_w))
+            ty = int(round(eye_t.y() * 560 / r.canvas_h))
+            amber_or_pupil = 0
+            for yy in range(ty - 14, ty + 14):
+                for xx in range(tx - 26, tx + 26):
+                    c = QColor.fromRgba(img_tilt.pixel(xx, yy))
+                    if c.alpha() > 200 and (c.red() - c.blue() > 45):
+                        amber_or_pupil += 1
+            self.assertGreater(amber_or_pupil, 25)
         finally:
             r.cleanup()
 
