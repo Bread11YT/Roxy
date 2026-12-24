@@ -89,6 +89,20 @@ class CompanionTests(unittest.TestCase):
         self.assertEqual(st_dance.active_action, "dance")
         anim.set_loop_action(None)
 
+        # Toast bag responds to kick in 3D and deflects away from right arm in vrma_model
+        anim_bag = CompanionAnimator()
+        anim_bag.kick_accessory("toast")
+        for _ in range(10):
+            st_kick = anim_bag.step(1 / 60)
+        self.assertLess(st_kick.toast_swing_x_deg, -2.0)
+
+        anim_col = CompanionAnimator()
+        anim_col.trigger_action("vrma_model")
+        for _ in range(38):
+            st_col = anim_col.step(1 / 60)
+        self.assertLess(st_col.toast_swing_deg, -10.0)
+        self.assertLess(st_col.toast_swing_x_deg, -10.0)
+
     def test_rig_renderer_and_visual_sheet(self) -> None:
         renderer = CharacterRigRenderer()
         self.assertEqual(renderer.hit_zone(QPointF(432, 180)), "head")
