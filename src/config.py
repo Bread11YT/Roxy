@@ -40,6 +40,9 @@ class CompanionSettings:
     enable_idle_sleep: bool = True
     idle_sleep_seconds: int = 180
     enable_sounds: bool = True
+    enable_music_reaction: bool = True
+    music_style: str = "auto"  # "auto" | "nod" | "dance"
+    music_sensitivity: float = 1.0
     forced_mood: str = "auto"
     notes: str = ""
 

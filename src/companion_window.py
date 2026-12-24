@@ -11,10 +11,12 @@ from PySide6.QtCore import QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QGuiApplication, QIcon, QPainter
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QWidget
 
+from .audio_reactor import AudioMetrics, MusicReactor
 from .config import ASSETS_DIR, MODEL_3D_PATH, CompanionSettings, load_settings, save_settings
 from .personality import (
     DRAG_LAND_LINES,
     DRAG_START_LINES,
+    MUSIC_START_LINES,
     SLEEPY_LINES,
     WAKE_LINES,
     pick_greeting,
@@ -115,6 +117,16 @@ class CompanionWindow(QWidget):
         self._reminder_timer.setSingleShot(True)
         self._reminder_timer.timeout.connect(self._on_reminder_fired)
         self._reminder_label: str = ""
+
+        # Live Windows audio / music reactivity
+        self.music_reactor = MusicReactor(
+            enabled=self.settings.enable_music_reaction,
+            sensitivity=self.settings.music_sensitivity,
+        )
+        self._music_was_active = False
+        self._music_silence_since = time.monotonic()
+        self._last_music_announce_t = -300.0
+        self.music_reactor.start()
 
         # System Tray
         self._setup_tray()
@@ -293,6 +305,39 @@ class CompanionWindow(QWidget):
         else:
             self.animator.set_gaze_target(0.0, 0.0)
 
+        # Live audio / music reactivity
+        metrics = self.music_reactor.snapshot() if self.settings.enable_music_reaction else AudioMetrics()
+        self.animator.set_music_state(
+            active=metrics.active,
+            energy=metrics.energy,
+            bass=metrics.bass,
+            mid=metrics.mid,
+            high=metrics.high,
+            beat_pulse=metrics.beat_pulse,
+            beat_count=metrics.beat_count,
+            style=self.settings.music_style,
+        )
+        if metrics.active:
+            if metrics.energy > 0.08:
+                self._last_activity_time = now
+                if self._was_auto_sleeping:
+                    self._was_auto_sleeping = False
+                    self.animator.set_idle_sleep(False)
+            if not self._music_was_active:
+                if (
+                    (now - self._music_silence_since) >= 15.0
+                    and (now - self._last_music_announce_t) >= 180.0
+                    and self.settings.forced_mood != "sleepy"
+                    and not self.bubble.isVisible()
+                ):
+                    self._last_music_announce_t = now
+                    self._say(random.choice(MUSIC_START_LINES), mood="happy", duration=3.5)
+                self._music_was_active = True
+        else:
+            if self._music_was_active:
+                self._music_was_active = False
+                self._music_silence_since = now
+
         if self._is_3d and self._auto_spin_3d and not self._orbiting:
             self.settings.model_yaw_deg = (self.settings.model_yaw_deg + dt * 28.0 + 180.0) % 360.0 - 180.0
 
@@ -450,9 +495,12 @@ class CompanionWindow(QWidget):
                 self.animator.trigger_action("jump", duration=0.82)
                 self._say(pick_zone_line("head"), mood="happy", duration=3.5, blush=True)
             elif zone == "headphones":
-                self.animator.spawn_burst("note", canvas_pt.x(), canvas_pt.y(), count=4)
+                self.animator.spawn_burst("note", canvas_pt.x(), canvas_pt.y(), count=5)
                 self.animator.trigger_action("nod", duration=2.6)
-                self._say(pick_zone_line("headphones"), mood="wink", duration=3.8, blush=True)
+                if self.settings.enable_music_reaction and self._music_was_active:
+                    self._say("Отличный ритм! Ловлю бит и качаюсь в такт♪", mood="happy", duration=3.8, blush=True)
+                else:
+                    self._say(pick_zone_line("headphones"), mood="wink", duration=3.8, blush=True)
             elif zone in ("toast", "baguette"):
                 self.animator.spawn_burst("sparkle", canvas_pt.x(), canvas_pt.y(), count=5)
                 self.animator.kick_accessory(zone)
@@ -601,6 +649,47 @@ class CompanionWindow(QWidget):
         act_dance_loop.triggered.connect(self._toggle_dance_loop)
         anim_menu.addAction(act_dance_loop)
 
+        # Music reactivity submenu
+        music_menu = menu.addMenu("Реакция на музыку")
+        act_music = QAction("Реагировать на звук ПК", music_menu, checkable=True)
+        act_music.setChecked(self.settings.enable_music_reaction)
+        act_music.triggered.connect(self._toggle_music_reaction)
+        music_menu.addAction(act_music)
+
+        if self.settings.enable_music_reaction:
+            status_txt = "Статус: играет ритм ♪" if self._music_was_active else "Статус: ожидание звука"
+            act_mstat = QAction(status_txt, music_menu)
+            act_mstat.setEnabled(False)
+            music_menu.addAction(act_mstat)
+
+        music_menu.addSeparator()
+        style_group = QActionGroup(music_menu)
+        style_group.setExclusive(True)
+        for skey, slabel in [
+            ("auto", "Авто (кивает / танцует от ритма)"),
+            ("nod", "Только кивать головой"),
+            ("dance", "Активный танец под бит"),
+        ]:
+            s_act = QAction(slabel, music_menu, checkable=True)
+            s_act.setChecked(self.settings.music_style == skey)
+            s_act.triggered.connect(lambda _chk, k=skey: self._set_music_style(k))
+            style_group.addAction(s_act)
+            music_menu.addAction(s_act)
+
+        music_menu.addSeparator()
+        sens_group = QActionGroup(music_menu)
+        sens_group.setExclusive(True)
+        for sval, slabel in [
+            (0.6, "Чувствительность: низкая"),
+            (1.0, "Чувствительность: обычная"),
+            (1.6, "Чувствительность: высокая"),
+        ]:
+            sv_act = QAction(slabel, music_menu, checkable=True)
+            sv_act.setChecked(abs(self.settings.music_sensitivity - sval) < 0.15)
+            sv_act.triggered.connect(lambda _chk, v=sval: self._set_music_sensitivity(v))
+            sens_group.addAction(sv_act)
+            music_menu.addAction(sv_act)
+
         # Mood submenu
         mood_menu = menu.addMenu("Настроение")
         mood_group = QActionGroup(mood_menu)
@@ -702,6 +791,25 @@ class CompanionWindow(QWidget):
         setattr(self.settings, attr, value)
         save_settings(self.settings)
 
+    def _toggle_music_reaction(self, checked: bool) -> None:
+        self.settings.enable_music_reaction = bool(checked)
+        save_settings(self.settings)
+        self.music_reactor.set_enabled(bool(checked))
+        if not checked:
+            self._music_was_active = False
+            self._say("Отключила реакцию на музыку~", duration=2.4)
+        else:
+            self._say("Слушаю музыку с рабочего стола! Включай трек♪", mood="happy", duration=3.0)
+
+    def _set_music_style(self, style: str) -> None:
+        self.settings.music_style = style
+        save_settings(self.settings)
+
+    def _set_music_sensitivity(self, sensitivity: float) -> None:
+        self.settings.music_sensitivity = float(sensitivity)
+        save_settings(self.settings)
+        self.music_reactor.set_sensitivity(float(sensitivity))
+
     def _set_mood(self, mood: str) -> None:
         self.settings.forced_mood = mood
         self.animator.set_forced_mood(mood)
@@ -777,6 +885,7 @@ class CompanionWindow(QWidget):
     def closeEvent(self, event) -> None:
         self._frame_timer.stop()
         self._reminder_timer.stop()
+        self.music_reactor.stop()
         if hasattr(self.renderer, "cleanup"):
             self.renderer.cleanup()
         super().closeEvent(event)
@@ -787,6 +896,7 @@ class CompanionWindow(QWidget):
         save_settings(self.settings)
         self._frame_timer.stop()
         self._reminder_timer.stop()
+        self.music_reactor.stop()
         if hasattr(self.renderer, "cleanup"):
             self.renderer.cleanup()
         self.bubble.close()

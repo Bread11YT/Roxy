@@ -19,6 +19,7 @@ from PySide6.QtWidgets import QApplication
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from src.audio_reactor import AudioAnalyzer, MusicReactor
 from src.companion_window import CompanionWindow
 from src.config import MODEL_3D_PATH, CompanionSettings, load_settings, save_settings
 from src.physics import CompanionAnimator
@@ -435,6 +436,75 @@ class CompanionTests(unittest.TestCase):
             self.assertTrue(sheet.save(str(out_path)))
         finally:
             r.cleanup()
+
+    def test_audio_analyzer_and_music_animation(self) -> None:
+        sr = 48000
+        analyzer = AudioAnalyzer(sample_rate=sr, sensitivity=1.0)
+        chunk_n = int(sr * 0.02)
+        silence = np.zeros(chunk_n, dtype=np.float32)
+
+        # Silence stays inactive
+        for _ in range(15):
+            m = analyzer.process_samples(silence, 0.02)
+        self.assertFalse(m.active)
+        self.assertEqual(m.beat_count, 0)
+
+        # Brief 60ms click should not trigger music mode
+        t_arr = np.arange(chunk_n, dtype=np.float32) / sr
+        tone_90hz = (0.35 * np.sin(2.0 * np.pi * 90.0 * t_arr)).astype(np.float32)
+        for _ in range(3):
+            m = analyzer.process_samples(tone_90hz, 0.02)
+        self.assertFalse(m.active)
+
+        # Sustained rhythmic 90 Hz bass pulses activate music mode & detect beats
+        max_beats = 0
+        saw_active = False
+        saw_bass_dominant = False
+        for step_idx in range(90):
+            # Pulse every 25 steps (~0.5s = 120 BPM)
+            phase = step_idx % 25
+            amp = 0.55 if phase < 4 else 0.08
+            samples = (amp * np.sin(2.0 * np.pi * 90.0 * (t_arr + step_idx * 0.02))).astype(np.float32)
+            m = analyzer.process_samples(samples, 0.02)
+            if m.active:
+                saw_active = True
+            if m.bass > m.high + 0.05:
+                saw_bass_dominant = True
+            max_beats = max(max_beats, m.beat_count)
+
+        self.assertTrue(saw_active)
+        self.assertTrue(saw_bass_dominant)
+        self.assertGreaterEqual(max_beats, 2)
+
+        # Sustained silence (>1.8s) returns to inactive
+        for _ in range(100):
+            m_end = analyzer.process_samples(silence, 0.02)
+        self.assertFalse(m_end.active)
+
+        # Animator reacts to music beats in dance/auto vs nod mode
+        anim = CompanionAnimator()
+        anim.set_music_state(active=True, energy=0.8, bass=0.9, mid=0.7, high=0.5, beat_pulse=1.0, beat_count=1, style="dance")
+        for _ in range(30):
+            st_dance = anim.step(1 / 60)
+        self.assertGreater(abs(st_dance.pigtail_left_deg), 0.1)
+        self.assertGreater(st_dance.body_jump, 0.0)
+        self.assertLess(min(st_dance.arm_left_fwd_deg, st_dance.arm_right_fwd_deg), -10.0)
+
+        anim_nod = CompanionAnimator()
+        anim_nod.set_music_state(active=True, energy=0.8, bass=0.9, mid=0.7, high=0.5, beat_pulse=1.0, beat_count=1, style="nod")
+        for _ in range(30):
+            st_nod = anim_nod.step(1 / 60)
+        self.assertGreater(abs(st_nod.pigtail_left_deg), 0.1)
+        self.assertGreater(st_nod.arm_left_fwd_deg, -7.5)
+        self.assertGreater(st_nod.arm_right_fwd_deg, -7.5)
+
+        # Live MusicReactor background thread start/snapshot/stop lifecycle
+        reactor = MusicReactor(enabled=True, sensitivity=1.0)
+        reactor.start()
+        snap = reactor.snapshot()
+        self.assertIsInstance(snap.beat_count, int)
+        reactor.set_enabled(False)
+        reactor.stop()
 
 
 if __name__ == "__main__":

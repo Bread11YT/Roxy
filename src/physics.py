@@ -92,6 +92,8 @@ class CompanionAnimator:
         self.body_spring = Spring1D(stiffness=160.0, damping=11.0)
         self.toast_spring = Spring1D(stiffness=135.0, damping=5.8)
         self.baguette_spring = Spring1D(stiffness=145.0, damping=6.5)
+        self.music_nod_spring = Spring1D(stiffness=185.0, damping=11.5)
+        self.music_bounce_spring = Spring1D(stiffness=170.0, damping=10.5)
 
         self._target_look_x: float = 0.0
         self._target_look_y: float = 0.0
@@ -123,6 +125,20 @@ class CompanionAnimator:
         self._is_dragging: bool = False
         self._is_sleepy_idle: bool = False
         self._next_zzz_t: float = 0.0
+
+        # Music reactivity state
+        self._music_active: bool = False
+        self._music_style: str = "auto"
+        self._music_energy: float = 0.0
+        self._music_bass: float = 0.0
+        self._music_mid: float = 0.0
+        self._music_high: float = 0.0
+        self._music_beat_pulse: float = 0.0
+        self._music_last_beat_count: int = 0
+        self._music_beat_sign: float = 1.0
+        self._music_mix: float = 0.0
+        self._music_dance_mix: float = 0.0
+        self._next_music_note_t: float = 0.0
 
     def set_forced_mood(self, mood: str) -> None:
         self._forced_mood = mood
@@ -198,6 +214,59 @@ class CompanionAnimator:
         self._target_look_x = max(-1.0, min(1.0, nx))
         self._target_look_y = max(-1.0, min(1.0, ny))
 
+    def set_music_state(
+        self,
+        active: bool,
+        energy: float = 0.0,
+        bass: float = 0.0,
+        mid: float = 0.0,
+        high: float = 0.0,
+        beat_pulse: float = 0.0,
+        beat_count: int = 0,
+        style: str = "auto",
+    ) -> None:
+        """Feed live audio energy and beat onsets so Roxy grooves with music."""
+        self._music_active = bool(active)
+        self._music_energy = max(0.0, min(1.0, float(energy)))
+        self._music_bass = max(0.0, min(1.0, float(bass)))
+        self._music_mid = max(0.0, min(1.0, float(mid)))
+        self._music_high = max(0.0, min(1.0, float(high)))
+        self._music_beat_pulse = max(0.0, min(1.0, float(beat_pulse)))
+        self._music_style = style if style in ("auto", "nod", "dance") else "auto"
+
+        if beat_count < self._music_last_beat_count:
+            self._music_last_beat_count = beat_count
+        elif beat_count > self._music_last_beat_count:
+            self._music_last_beat_count = beat_count
+            self._music_beat_sign = -self._music_beat_sign
+            if (
+                self._music_active
+                and not self._is_sleepy_idle
+                and self._forced_mood != "sleepy"
+                and not self._is_dragging
+            ):
+                strength = 0.55 + 0.65 * max(self._music_bass, self._music_energy)
+                self.music_nod_spring.velocity += 22.0 * strength
+                self.music_bounce_spring.velocity += 1.9 * strength
+                self.pigtail_l.velocity += self._music_beat_sign * 16.0 * strength
+                self.pigtail_r.velocity += self._music_beat_sign * 16.0 * strength
+                self.toast_spring.velocity += -self._music_beat_sign * 20.0 * strength
+                self.baguette_spring.velocity += self._music_beat_sign * 14.0 * strength
+                if (
+                    self._music_style != "nod"
+                    and self._music_energy > 0.25
+                    and self._action_name is None
+                    and self._loop_action is None
+                    and self.time_sec >= self._next_music_note_t
+                ):
+                    self._next_music_note_t = self.time_sec + random.uniform(1.6, 3.0)
+                    self.spawn_burst(
+                        random.choice(("note", "sparkle")),
+                        432.0 + self._music_beat_sign * 85.0,
+                        145.0,
+                        count=1,
+                    )
+
     def apply_drag_velocity(self, vx_px_per_sec: float, vy_px_per_sec: float) -> None:
         """Apply horizontal/vertical drag impulse to hair and body tilt."""
         # Clamp impulse so dragging feels lively without spinning out
@@ -249,6 +318,25 @@ class CompanionAnimator:
         self.state.breath = 0.5 + 0.5 * math.sin(t * breath_speed)
         self.state.halo_bob = math.sin(t * 2.1) * 3.8
         self.state.halo_glow = 0.55 + 0.45 * math.sin(t * 2.7)
+
+        music_target = 1.0 if (self._music_active and mood != "sleepy" and not self._is_dragging) else 0.0
+        music_rate = 5.0 if music_target > self._music_mix else 2.2
+        self._music_mix += (music_target - self._music_mix) * (1.0 - math.exp(-dt * music_rate))
+        if self._music_style == "nod":
+            dance_goal = 0.0
+        elif self._music_style == "dance":
+            dance_goal = 1.0
+        else:
+            dance_goal = max(0.0, min(1.0, (self._music_energy - 0.22) / 0.40))
+        self._music_dance_mix += (dance_goal - self._music_dance_mix) * (1.0 - math.exp(-dt * 2.2))
+
+        nod_val = self.music_nod_spring.step(dt, 0.0)
+        bounce_val = max(-0.08, self.music_bounce_spring.step(dt, 0.0))
+        if self._music_mix > 0.01:
+            self.state.halo_glow = min(
+                1.25,
+                self.state.halo_glow + self._music_mix * (0.25 * self._music_high + 0.30 * self._music_beat_pulse),
+            )
 
         # Occasional subtle idle eye glance saccades
         if t >= self._next_saccade_t:
@@ -432,6 +520,36 @@ class CompanionAnimator:
             extra_head_tilt = 12.5 * env
             body_yaw_off += 8.0 * env
 
+        music_nod_deg = 0.0
+        if active_action is None and self._music_mix > 0.01 and mood != "sleepy":
+            m_mix = self._music_mix
+            m_gain = m_mix * (0.35 + 0.65 * self._music_energy)
+            groove_sway = self._music_beat_sign * (0.45 + 0.55 * self._music_mid) * m_gain
+            music_nod_deg = (nod_val * 0.7 + self._music_beat_pulse * 4.5) * m_mix
+            extra_head_dy += (nod_val * 0.65 + self._music_beat_pulse * 2.4) * m_mix
+            extra_head_tilt += groove_sway * 5.2 + math.sin(t * 3.8) * 1.6 * m_gain
+            body_jump += (
+                max(0.0, bounce_val * 0.14 + self._music_beat_pulse * 0.11 * self._music_bass)
+                * m_mix
+                * (0.35 + 0.65 * self._music_dance_mix)
+            )
+            body_squash_y -= min(0.035, abs(bounce_val) * 0.015 + self._music_beat_pulse * 0.022 * self._music_bass) * m_mix
+            idle_sway += groove_sway * (0.45 + 0.75 * self._music_dance_mix)
+            extra_tilt += groove_sway * (1.8 + 2.8 * self._music_dance_mix)
+            body_yaw_off += groove_sway * (4.5 + 8.5 * self._music_dance_mix)
+            toast_target += -groove_sway * 6.5
+            bag_target += groove_sway * 4.5
+            d_mix = m_mix * self._music_dance_mix * m_gain
+            if d_mix > 0.01:
+                arm_l += d_mix * (3.0 + 7.0 * self._music_beat_pulse * self._music_beat_sign)
+                arm_r += d_mix * (3.0 - 7.0 * self._music_beat_pulse * self._music_beat_sign)
+                arm_l_fwd += d_mix * (-12.0 - 10.0 * groove_sway)
+                arm_r_fwd += d_mix * (-12.0 + 10.0 * groove_sway)
+                arm_l_elbow += d_mix * 10.0
+                arm_r_elbow += d_mix * 10.0
+                arm_l_elbow_fwd += d_mix * (-22.0 - 12.0 * self._music_beat_pulse)
+                arm_r_elbow_fwd += d_mix * (-22.0 - 12.0 * self._music_beat_pulse)
+
         if self._is_dragging:
             arm_l += 10.0 + math.sin(t * 9.0) * 5.0
             arm_r += 10.0 - math.sin(t * 9.0) * 5.0
@@ -483,7 +601,7 @@ class CompanionAnimator:
             # Ease the whole turn once, without braking at each body keyframe.
             pose.set("root", rot=(0.0, body_yaw_off, 0.0))
         else:
-            pose.add("root", rot=(0.0, 0.0 if mood == "sleepy" else math.sin(t * 0.62) * 2.4, 0.0))
+            pose.add("root", rot=(0.0, body_yaw_off, 0.0))
 
         sy_b = 1.0 + self.state.breath * 0.011
         sxz_b = 1.0 - self.state.breath * 0.003
@@ -506,6 +624,9 @@ class CompanionAnimator:
             pose.add("leftLowerArm", rot=(arm_r_elbow_fwd, 0.0, arm_r_elbow))
             pose.add("rightLowerLeg", rot=(max(0.0, idle_sway * 3.5), 0.0, 0.0))
             pose.add("leftLowerLeg", rot=(max(0.0, -idle_sway * 3.5), 0.0, 0.0))
+            if music_nod_deg > 0.01:
+                pose.add("chest", rot=(music_nod_deg * 0.25, 0.0, 0.0))
+                pose.add("head", rot=(music_nod_deg * 0.75, 0.0, 0.0))
 
         if self._is_dragging:
             pose.add("rightUpperArm", rot=(0.0, 0.0, -(10.0 + math.sin(t * 9.0) * 5.0)))
