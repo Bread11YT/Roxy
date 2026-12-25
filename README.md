@@ -1,5 +1,7 @@
 # Neo Patisserie — Живой 2D / 3D помощник для рабочего стола
 
+![Blender](https://raw.githubusercontent.com/Bread11YT/badges/main/badges/with-icon/games/blender.svg)
+
 Интерактивный персонаж для Windows в стиле «Neo Patisserie», живущий поверх окон с прозрачным фоном и анимацией 60 FPS. Перед запуском можно выбрать **2D-версию** или **настоящую 3D-модель** (OpenGL).
 
 ## Что умеет
