@@ -31,6 +31,7 @@ from PySide6.QtOpenGL import (
     QOpenGLFunctions_3_3_Core,
     QOpenGLShader,
     QOpenGLShaderProgram,
+    QOpenGLTexture,
     QOpenGLVertexArrayObject,
 )
 
@@ -46,6 +47,7 @@ GL_COLOR_BUFFER_BIT = 0x4000
 GL_DEPTH_BUFFER_BIT = 0x0100
 GL_DEPTH_TEST = 0x0B71
 GL_CULL_FACE = 0x0B44
+GL_TEXTURE0 = 0x84C0
 _ZERO_PTR = shiboken6.VoidPtr(0)
 
 VERT_SRC = """#version 330 core
@@ -54,16 +56,18 @@ layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in vec4 aJoints;
 layout(location = 4) in vec4 aWeights;
+layout(location = 5) in vec2 aUV;
 
 uniform mat4 uModel;
 uniform mat4 uViewProj;
 uniform mat3 uNormalMat;
 uniform float uUseSkinning;
-uniform mat4 uJoints[56];
+uniform mat4 uJoints[80];
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec4 vColor;
+out vec2 vUV;
 
 void main() {
     vec4 localPos = vec4(aPos, 1.0);
@@ -81,6 +85,7 @@ void main() {
     vWorldPos = wp.xyz;
     vNormal = normalize(uNormalMat * localNorm);
     vColor = aColor;
+    vUV = aUV;
     gl_Position = uViewProj * wp;
 }
 """
@@ -89,12 +94,19 @@ FRAG_SRC = """#version 330 core
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec4 vColor;
+in vec2 vUV;
 
 uniform vec3 uCamPos;
 uniform vec4 uBaseColor;
 uniform float uRoughness;
 uniform float uMetallic;
 uniform float uBlushBoost;
+uniform sampler2D uBaseColorTex;
+uniform float uHasBaseColorTex;
+uniform sampler2D uRoughnessTex;
+uniform float uHasRoughnessTex;
+uniform sampler2D uMetallicTex;
+uniform float uHasMetallicTex;
 
 out vec4 FragColor;
 
@@ -108,11 +120,25 @@ vec3 aces_tonemap(vec3 x) {
 }
 
 void main() {
+    vec2 uv = vec2(vUV.x, 1.0 - vUV.y);
     vec3 albedo = uBaseColor.rgb * vColor.rgb;
+    if (uHasBaseColorTex > 0.5) {
+        vec3 tex_srgb = texture(uBaseColorTex, uv).rgb;
+        albedo *= pow(max(tex_srgb, vec3(0.0)), vec3(2.2));
+    }
     if (uBlushBoost > 0.001) {
         float pinkness = max(0.0, vColor.r - vColor.b);
         vec3 warm_blush = vec3(1.0, 0.34, 0.30);
         albedo = mix(albedo, warm_blush, clamp(pinkness * 2.2 * uBlushBoost, 0.0, 0.55));
+    }
+
+    float rough = uRoughness;
+    if (uHasRoughnessTex > 0.5) {
+        rough = texture(uRoughnessTex, uv).r;
+    }
+    float metal = uMetallic;
+    if (uHasMetallicTex > 0.5) {
+        metal = texture(uMetallicTex, uv).r;
     }
 
     vec3 N = normalize(vNormal);
@@ -128,10 +154,10 @@ void main() {
     vec3 L4 = normalize(vec3(-0.62, 0.35, -0.65));
     vec3 C4 = vec3(0.74, 0.68, 1.0) * 0.55;
 
-    vec3 diffuse_base = albedo * (1.0 - uMetallic * 0.75);
-    vec3 f0 = mix(vec3(0.04), albedo, uMetallic);
-    float spec_pow = mix(96.0, 8.0, clamp(uRoughness, 0.05, 1.0));
-    float spec_strength = mix(0.45, 0.06, clamp(uRoughness, 0.05, 1.0));
+    vec3 diffuse_base = albedo * (1.0 - metal * 0.75);
+    vec3 f0 = mix(vec3(0.04), albedo, metal);
+    float spec_pow = mix(96.0, 8.0, clamp(rough, 0.05, 1.0));
+    float spec_strength = mix(0.45, 0.06, clamp(rough, 0.05, 1.0));
 
     vec3 lit = albedo * vec3(0.22, 0.17, 0.22);
 
@@ -180,6 +206,12 @@ class _MaterialData:
     base_color: tuple[float, float, float, float]
     roughness: float
     metallic: float
+    base_color_tex_path: Path | None = None
+    roughness_tex_path: Path | None = None
+    metallic_tex_path: Path | None = None
+    base_color_tex: QOpenGLTexture | None = None
+    roughness_tex: QOpenGLTexture | None = None
+    metallic_tex: QOpenGLTexture | None = None
 
 
 @dataclass
@@ -221,6 +253,16 @@ class Character3DRenderer:
         self._eye_open_prims: dict[str, list[_PrimitiveGPU]] = {"left": [], "right": []}
         self._skinned_meshes: list[tuple[str, int]] = []
         self._facial_root_idx: int | None = None
+        self._part_anchors: dict[str, tuple[float, float, float]] = {
+            "head_top": (0.0, 1.32, 0.15),
+            "eye_center": (0.0, 0.28, 0.35),
+            "head_center": (0.0, 0.38, 0.05),
+            "hp_left": (-0.45, 0.26, 0.05),
+            "hp_right": (0.45, 0.26, 0.05),
+            "toast": (-0.68, 3.25, 0.68),
+            "baguette": (0.64, 3.05, 0.45),
+        }
+        self._textures: list[QOpenGLTexture] = []
 
         if model_path.suffix.lower() == ".fbx":
             self._load_fbx(model_path)
@@ -263,6 +305,7 @@ class Character3DRenderer:
     def _load_fbx(self, path: Path) -> None:
         loaded = load_fbx_model(path)
         self.skeleton = Skeleton(loaded.bone_specs)
+        self._part_anchors = dict(loaded.part_anchors)
 
         for mat in loaded.materials:
             self._materials.append(
@@ -271,13 +314,17 @@ class Character3DRenderer:
                     base_color=mat.base_color,
                     roughness=mat.roughness,
                     metallic=mat.metallic,
+                    base_color_tex_path=mat.base_color_tex,
+                    roughness_tex_path=mat.roughness_tex,
+                    metallic_tex_path=mat.metallic_tex,
                 )
             )
 
         def _pack_prims(prims) -> list[tuple[np.ndarray, np.ndarray, int]]:
             packed: list[tuple[np.ndarray, np.ndarray, int]] = []
             for p in prims:
-                interleaved = np.hstack([p.pos, p.norm, p.col, p.joints, p.weights]).astype(np.float32)
+                uv = p.uv if p.uv is not None else np.zeros((len(p.pos), 2), dtype=np.float32)
+                interleaved = np.hstack([p.pos, p.norm, p.col, p.joints, p.weights, uv]).astype(np.float32)
                 packed.append((interleaved, p.indices, p.material_idx))
             return packed
 
@@ -286,40 +333,45 @@ class Character3DRenderer:
 
         self._raw_meshes.append(_pack_prims(non_face_prims))
         self._skinned_meshes.append(("body_mesh", 0))
-        self._raw_meshes.append(_pack_prims(face_prims))
-        self._skinned_meshes.append(("Roxy", 1))
+        if face_prims:
+            self._raw_meshes.append(_pack_prims(face_prims))
+            self._skinned_meshes.append(("Roxy", len(self._raw_meshes) - 1))
 
         for side_key in ("left", "right"):
             self._eye_open_raw[side_key] = _pack_prims(loaded.eye_open_primitives.get(side_key, []))
 
-        head_idx = len(self._nodes)
-        head_child_indices: list[int] = []
-        for pname, fpart in loaded.facial_parts.items():
-            mesh_idx = len(self._raw_meshes)
-            self._raw_meshes.append(_pack_prims(fpart.primitives))
-            node_idx = len(self._nodes)
+        if loaded.facial_parts and "head" in self.skeleton.by_name:
+            head_idx = len(self._nodes)
+            head_child_indices: list[int] = []
+            for pname, fpart in loaded.facial_parts.items():
+                mesh_idx = len(self._raw_meshes)
+                self._raw_meshes.append(_pack_prims(fpart.primitives))
+                node_idx = len(self._nodes)
+                self._nodes.append(
+                    _NodeData(
+                        name=pname,
+                        translation=fpart.pivot_rel_head,
+                        children=[],
+                        mesh_idx=mesh_idx,
+                    )
+                )
+                self._node_by_name[pname] = node_idx
+                head_child_indices.append(node_idx)
+
             self._nodes.append(
                 _NodeData(
-                    name=pname,
-                    translation=fpart.pivot_rel_head,
-                    children=[],
-                    mesh_idx=mesh_idx,
+                    name="part_head",
+                    translation=self.skeleton.by_name["head"].head_pos,
+                    children=head_child_indices,
+                    mesh_idx=None,
                 )
             )
-            self._node_by_name[pname] = node_idx
-            head_child_indices.append(node_idx)
-
-        self._nodes.append(
-            _NodeData(
-                name="part_head",
-                translation=self.skeleton.by_name["head"].head_pos,
-                children=head_child_indices,
-                mesh_idx=None,
-            )
-        )
-        self._node_by_name["part_head"] = head_idx + len(head_child_indices)
-        self._facial_root_idx = self._node_by_name["part_head"]
-        self._root_nodes = [self._facial_root_idx]
+            self._node_by_name["part_head"] = head_idx + len(head_child_indices)
+            self._facial_root_idx = self._node_by_name["part_head"]
+            self._root_nodes = [self._facial_root_idx]
+        else:
+            self._facial_root_idx = None
+            self._root_nodes = []
 
     def _load_glb(self, path: Path) -> None:
         raw = path.read_bytes()
@@ -478,7 +530,8 @@ class Character3DRenderer:
                     weights = np.zeros((n_verts, 4), dtype=np.float32)
                     weights[:, 0] = 1.0
 
-                interleaved = np.hstack([pos_use, norm, col, joints, weights]).astype(np.float32)
+                uv = np.zeros((n_verts, 2), dtype=np.float32)
+                interleaved = np.hstack([pos_use, norm, col, joints, weights, uv]).astype(np.float32)
 
                 # Separate open-eye sclera & lashes out of head_mesh so they hide cleanly when eyes close
                 if node_name == "head_mesh" and mat_name in ("Porcelain", "Espresso"):
@@ -524,14 +577,46 @@ class Character3DRenderer:
                     "uRoughness",
                     "uMetallic",
                     "uBlushBoost",
+                    "uBaseColorTex",
+                    "uHasBaseColorTex",
+                    "uRoughnessTex",
+                    "uHasRoughnessTex",
+                    "uMetallicTex",
+                    "uHasMetallicTex",
                 )
             }
             self._u_joints = [
                 self._prog_main.uniformLocation(f"uJoints[{i}]") for i in range(MAX_BONES)
             ]
 
-            stride = 18 * 4  # pos(3) + norm(3) + col(4) + joints(4) + weights(4)
+            tex_cache: dict[Path, QOpenGLTexture] = {}
+
+            def _load_tex(tpath: Path | None) -> QOpenGLTexture | None:
+                if tpath is None or not tpath.is_file():
+                    return None
+                if tpath in tex_cache:
+                    return tex_cache[tpath]
+                qimg = QImage(str(tpath))
+                if qimg.isNull():
+                    return None
+                tex = QOpenGLTexture(qimg.convertToFormat(QImage.Format.Format_RGBA8888))
+                tex.setMinificationFilter(QOpenGLTexture.Filter.LinearMipMapLinear)
+                tex.setMagnificationFilter(QOpenGLTexture.Filter.Linear)
+                tex.setWrapMode(QOpenGLTexture.WrapMode.Repeat)
+                tex_cache[tpath] = tex
+                self._textures.append(tex)
+                return tex
+
+            for mat in self._materials:
+                mat.base_color_tex = _load_tex(mat.base_color_tex_path)
+                mat.roughness_tex = _load_tex(mat.roughness_tex_path)
+                mat.metallic_tex = _load_tex(mat.metallic_tex_path)
+
+            stride = 20 * 4  # pos(3) + norm(3) + col(4) + joints(4) + weights(4) + uv(2)
             self._prog_main.bind()
+            self._gl.glUniform1i(self._u_main["uBaseColorTex"], 0)
+            self._gl.glUniform1i(self._u_main["uRoughnessTex"], 1)
+            self._gl.glUniform1i(self._u_main["uMetallicTex"], 2)
 
             def _upload_prims(raw_prims: list[tuple[np.ndarray, np.ndarray, int]]) -> list[_PrimitiveGPU]:
                 gpu_prims: list[_PrimitiveGPU] = []
@@ -562,6 +647,8 @@ class Character3DRenderer:
                     self._prog_main.setAttributeBuffer(3, GL_FLOAT, 40, 4, stride)
                     self._prog_main.enableAttributeArray(4)
                     self._prog_main.setAttributeBuffer(4, GL_FLOAT, 56, 4, stride)
+                    self._prog_main.enableAttributeArray(5)
+                    self._prog_main.setAttributeBuffer(5, GL_FLOAT, 72, 2, stride)
 
                     vao.release()
                     gpu_prims.append(_PrimitiveGPU(vao, vbo, ibo, len(indices), mat_idx))
@@ -715,6 +802,25 @@ class Character3DRenderer:
             )
             self._gl.glUniform1f(um["uRoughness"], float(mat.roughness))
             self._gl.glUniform1f(um["uMetallic"], float(mat.metallic))
+
+            if mat.base_color_tex is not None:
+                mat.base_color_tex.bind(0)
+                self._gl.glUniform1f(um["uHasBaseColorTex"], 1.0)
+            else:
+                self._gl.glUniform1f(um["uHasBaseColorTex"], 0.0)
+
+            if mat.roughness_tex is not None:
+                mat.roughness_tex.bind(1)
+                self._gl.glUniform1f(um["uHasRoughnessTex"], 1.0)
+            else:
+                self._gl.glUniform1f(um["uHasRoughnessTex"], 0.0)
+
+            if mat.metallic_tex is not None:
+                mat.metallic_tex.bind(2)
+                self._gl.glUniform1f(um["uHasMetallicTex"], 1.0)
+            else:
+                self._gl.glUniform1f(um["uHasMetallicTex"], 0.0)
+
             prim.vao.bind()
             self._gl.glDrawElements(GL_TRIANGLES, prim.index_count, GL_UNSIGNED_INT, _ZERO_PTR)
             prim.vao.release()
@@ -809,15 +915,16 @@ class Character3DRenderer:
                 q_skin_mats.append(QMatrix4x4())
 
             self._last_bone_worlds = [root_mat * wm for wm in q_world_mats]
-            head_idx = self.skeleton.index_of("head")
-            hips_idx = self.skeleton.index_of("hips")
-            toast_idx = self.skeleton.index_of("toastBag")
-            bag_idx = self.skeleton.index_of("baguette")
-            head_world = q_world_mats[head_idx]
+            head_bone = self.skeleton.by_name.get("head")
+            hips_bone = self.skeleton.by_name.get("hips")
+            toast_bone = self.skeleton.by_name.get("toastBag")
+            bag_bone = self.skeleton.by_name.get("baguette")
+            head_world = q_world_mats[head_bone.index] if head_bone is not None else QMatrix4x4()
+            hips_skin = q_skin_mats[hips_bone.index] if hips_bone is not None else QMatrix4x4()
             self._last_head_mat = root_mat * head_world
-            self._last_body_mat = root_mat * q_skin_mats[hips_idx]
-            self._last_toast_mat = root_mat * q_skin_mats[toast_idx]
-            self._last_bag_mat = root_mat * q_skin_mats[bag_idx]
+            self._last_body_mat = root_mat * hips_skin
+            self._last_toast_mat = root_mat * (q_skin_mats[toast_bone.index] if toast_bone is not None else hips_skin)
+            self._last_bag_mat = root_mat * (q_skin_mats[bag_bone.index] if bag_bone is not None else hips_skin)
 
             # Render with MSAA and resolve directly into the transparent scene.
             self._fbo_msaa.bind()
@@ -851,30 +958,38 @@ class Character3DRenderer:
         return QPointF(cx, cy)
 
     def head_anchor_canvas(self) -> QPointF:
-        return self._project_to_canvas(QVector3D(0.0, 1.32, 0.15), self._last_head_mat)
+        pt = self._part_anchors.get("head_top", (0.0, 1.32, 0.15))
+        return self._project_to_canvas(QVector3D(*pt), self._last_head_mat)
 
     def eye_center_canvas(self) -> QPointF:
-        return self._project_to_canvas(QVector3D(0.0, 0.28, 0.35), self._last_head_mat)
+        pt = self._part_anchors.get("eye_center", (0.0, 0.28, 0.35))
+        return self._project_to_canvas(QVector3D(*pt), self._last_head_mat)
 
     def hit_zone(self, canvas_pt: QPointF) -> str:
         """Identify which 3D body part lies closest to the clicked canvas coordinate."""
-        head_c = self._project_to_canvas(QVector3D(0.0, 0.38, 0.05), self._last_head_mat)
-        hp_l = self._project_to_canvas(QVector3D(-0.45, 0.26, 0.05), self._last_head_mat)
-        hp_r = self._project_to_canvas(QVector3D(0.45, 0.26, 0.05), self._last_head_mat)
-        toast_c = self._project_to_canvas(QVector3D(-0.68, 3.25, 0.68), self._last_toast_mat)
-        bag_c = self._project_to_canvas(QVector3D(0.64, 3.05, 0.45), self._last_bag_mat)
-
         def dist(a: QPointF, b: QPointF) -> float:
             return math.hypot(a.x() - b.x(), a.y() - b.y())
 
-        if min(dist(canvas_pt, hp_l), dist(canvas_pt, hp_r)) <= 42.0:
-            return "headphones"
+        if "hp_left" in self._part_anchors and "hp_right" in self._part_anchors:
+            hp_l = self._project_to_canvas(QVector3D(*self._part_anchors["hp_left"]), self._last_head_mat)
+            hp_r = self._project_to_canvas(QVector3D(*self._part_anchors["hp_right"]), self._last_head_mat)
+            if min(dist(canvas_pt, hp_l), dist(canvas_pt, hp_r)) <= 42.0:
+                return "headphones"
+
+        head_c = self._project_to_canvas(
+            QVector3D(*self._part_anchors.get("head_center", (0.0, 0.38, 0.05))), self._last_head_mat
+        )
         if dist(canvas_pt, head_c) <= 105.0:
             return "head"
-        if dist(canvas_pt, toast_c) <= 58.0:
-            return "toast"
-        if dist(canvas_pt, bag_c) <= 68.0:
-            return "baguette"
+
+        if "toast" in self._part_anchors:
+            toast_c = self._project_to_canvas(QVector3D(*self._part_anchors["toast"]), self._last_toast_mat)
+            if dist(canvas_pt, toast_c) <= 58.0:
+                return "toast"
+        if "baguette" in self._part_anchors:
+            bag_c = self._project_to_canvas(QVector3D(*self._part_anchors["baguette"]), self._last_bag_mat)
+            if dist(canvas_pt, bag_c) <= 68.0:
+                return "baguette"
         return "body"
 
     def _draw_particle(self, painter: QPainter, p: Particle) -> None:
@@ -976,6 +1091,13 @@ class Character3DRenderer:
                 if obj is not None:
                     del obj
                     setattr(self, attr, None)
+            for tex in self._textures:
+                tex.destroy()
+            self._textures.clear()
+            for mat in self._materials:
+                mat.base_color_tex = None
+                mat.roughness_tex = None
+                mat.metallic_tex = None
             for prims in list(self._mesh_primitives.values()) + list(self._eye_open_prims.values()):
                 for p in prims:
                     p.vao.destroy()

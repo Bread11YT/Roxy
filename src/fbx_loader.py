@@ -347,8 +347,12 @@ def _triangulate_fbx_geometry(
     col_ref: str,
     poly_mats: np.ndarray | None,
     mat_mapping: str,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Triangulate FBX polygons and return `(pos, norm, col, orig_v_idx, tri_indices, tri_mat_slot)`."""
+    uvs_arr: np.ndarray | None = None,
+    uvs_idx: np.ndarray | None = None,
+    uv_mapping: str = "ByPolygonVertex",
+    uv_ref: str = "Direct",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Triangulate FBX polygons and return `(pos, norm, col, uv, orig_v_idx, tri_indices, tri_mat_slot)`."""
     n_pv = len(pvi)
     poly_ends = np.flatnonzero(pvi < 0)
     n_polys = len(poly_ends)
@@ -358,6 +362,7 @@ def _triangulate_fbx_geometry(
             empty_f3,
             empty_f3,
             np.zeros((0, 4), dtype=np.float32),
+            np.zeros((0, 2), dtype=np.float32),
             np.zeros(0, dtype=np.int32),
             np.zeros(0, dtype=np.uint32),
             np.zeros(0, dtype=np.int32),
@@ -402,6 +407,21 @@ def _triangulate_fbx_geometry(
             pv_col = v_col[pv_vert]
     else:
         pv_col = None
+
+    if uvs_arr is not None and len(uvs_arr) > 0:
+        if uv_mapping == "ByPolygonVertex":
+            if uv_ref == "IndexToDirect" and uvs_idx is not None:
+                pv_uv = uvs_arr[uvs_idx]
+            else:
+                pv_uv = uvs_arr[:n_pv]
+        else:  # ByVertice
+            if uv_ref == "IndexToDirect" and uvs_idx is not None:
+                v_uv = uvs_arr[uvs_idx]
+            else:
+                v_uv = uvs_arr
+            pv_uv = v_uv[pv_vert]
+    else:
+        pv_uv = None
 
     # Build fan triangle corner lists (in polygon-vertex index space [0..n_pv))
     tri_parts: list[np.ndarray] = []
@@ -451,18 +471,19 @@ def _triangulate_fbx_geometry(
     tri_pv = np.vstack(tri_parts).astype(np.int32)
     tri_mats = np.concatenate(mat_parts).astype(np.int32)
 
-    # Fast path when normals are ByVertice and there are no vertex colors: keep original vertex indexing
-    if norm_mapping == "ByVertice" and pv_col is None and norms_arr is not None:
+    # Fast path when normals are ByVertice and there are no vertex colors or UVs: keep original vertex indexing
+    if norm_mapping == "ByVertice" and pv_col is None and pv_uv is None and norms_arr is not None:
         tri_v = pv_vert[tri_pv].astype(np.uint32)
         if norm_ref == "IndexToDirect" and norms_idx is not None:
             out_norm = norms_arr[norms_idx].astype(np.float32)
         else:
             out_norm = norms_arr[: len(verts)].astype(np.float32)
         out_col = np.ones((len(verts), 4), dtype=np.float32)
+        out_uv = np.zeros((len(verts), 2), dtype=np.float32)
         orig_v = np.arange(len(verts), dtype=np.int32)
-        return verts.astype(np.float32), out_norm, out_col, orig_v, tri_v.ravel(), tri_mats
+        return verts.astype(np.float32), out_norm, out_col, out_uv, orig_v, tri_v.ravel(), tri_mats
 
-    # Deduplicate (orig_vert, quantized_normal, color_idx) for crisp edges + compact GPU buffers
+    # Deduplicate polygon-vertex entries for crisp edges, UVs & compact GPU buffers
     flat_pv = tri_pv.ravel()
     used_pv, inv_tri = np.unique(flat_pv, return_inverse=True)
     u_vert = pv_vert[used_pv].astype(np.int32)
@@ -485,7 +506,12 @@ def _triangulate_fbx_geometry(
     else:
         u_col = np.ones((len(u_pos), 4), dtype=np.float32)
 
-    return u_pos, u_norm, u_col, u_vert, inv_tri.astype(np.uint32), tri_mats
+    if pv_uv is not None:
+        u_uv = pv_uv[used_pv].astype(np.float32)
+    else:
+        u_uv = np.zeros((len(u_pos), 2), dtype=np.float32)
+
+    return u_pos, u_norm, u_col, u_uv, u_vert, inv_tri.astype(np.uint32), tri_mats
 
 
 # ---------------------------------------------------------------------------
@@ -500,6 +526,10 @@ class LoadedMaterial:
     metallic: float
     emissive: tuple[float, float, float]
     is_emissive: bool
+    base_color_tex: Path | None = None
+    normal_tex: Path | None = None
+    roughness_tex: Path | None = None
+    metallic_tex: Path | None = None
 
 
 @dataclass
@@ -512,6 +542,7 @@ class LoadedPrimitive:
     indices: np.ndarray  # (3*T,) uint32
     material_idx: int
     is_face: bool = False
+    uv: np.ndarray | None = None  # (N, 2) float32 UV coordinates
 
 
 @dataclass
@@ -535,7 +566,7 @@ class LoadedFBXModel:
 # Semantic Classification for Roxy_Rigged2.fbx
 # ---------------------------------------------------------------------------
 
-# Maps Blender FBX bone name -> canonical VRM/app bone name
+# Maps Blender / Mixamo FBX bone name -> canonical VRM/app bone name
 FBX_BONE_TO_CANON: dict[str, str] = {
     "root": "root",
     "hips": "hips",
@@ -559,6 +590,29 @@ FBX_BONE_TO_CANON: dict[str, str] = {
     "shin.R": "rightLowerLeg",
     "foot.R": "rightFoot",
     "toe.R": "rightToes",
+    # Mixamo rig bone names
+    "mixamorig:Hips": "hips",
+    "mixamorig:Spine": "spine",
+    "mixamorig:Spine1": "spine1",
+    "mixamorig:Spine2": "chest",
+    "mixamorig:Neck": "neck",
+    "mixamorig:Head": "head",
+    "mixamorig:LeftShoulder": "leftShoulder",
+    "mixamorig:LeftArm": "leftUpperArm",
+    "mixamorig:LeftForeArm": "leftLowerArm",
+    "mixamorig:LeftHand": "leftHand",
+    "mixamorig:RightShoulder": "rightShoulder",
+    "mixamorig:RightArm": "rightUpperArm",
+    "mixamorig:RightForeArm": "rightLowerArm",
+    "mixamorig:RightHand": "rightHand",
+    "mixamorig:LeftUpLeg": "leftUpperLeg",
+    "mixamorig:LeftLeg": "leftLowerLeg",
+    "mixamorig:LeftFoot": "leftFoot",
+    "mixamorig:LeftToeBase": "leftToes",
+    "mixamorig:RightUpLeg": "rightUpperLeg",
+    "mixamorig:RightLeg": "rightLowerLeg",
+    "mixamorig:RightFoot": "rightFoot",
+    "mixamorig:RightToeBase": "rightToes",
 }
 
 _EYE_LEFT_OPEN_MESHES = frozenset({"Sclera", "Liner", "Liner.001", "Liner.002", "Liner.003", "Liner.005"})
@@ -597,12 +651,13 @@ def _merge_primitives(raw_list: list[tuple[LoadedPrimitive, ...]] | list[LoadedP
         if len(group) == 1:
             merged.append(group[0])
             continue
-        pos_l, norm_l, col_l, j_l, w_l, idx_l = [], [], [], [], [], []
+        pos_l, norm_l, col_l, uv_l, j_l, w_l, idx_l = [], [], [], [], [], [], []
         v_off = 0
         for p in group:
             pos_l.append(p.pos)
             norm_l.append(p.norm)
             col_l.append(p.col)
+            uv_l.append(p.uv if p.uv is not None else np.zeros((len(p.pos), 2), dtype=np.float32))
             j_l.append(p.joints)
             w_l.append(p.weights)
             idx_l.append(p.indices + v_off)
@@ -617,6 +672,7 @@ def _merge_primitives(raw_list: list[tuple[LoadedPrimitive, ...]] | list[LoadedP
                 indices=np.concatenate(idx_l).astype(np.uint32),
                 material_idx=mat_idx,
                 is_face=is_face,
+                uv=np.vstack(uv_l),
             )
         )
     return merged
@@ -727,16 +783,48 @@ def _build_procedural_facial_parts(
     return parts
 
 
+def _resolve_fbx_texture(fbx_path: Path, rel_name: str, abs_name: str) -> Path | None:
+    """Resolve an FBX Texture file reference relative to the FBX file or its `.fbm` folder."""
+    base_dir = fbx_path.parent
+    candidates: list[Path] = []
+    for raw in (rel_name, abs_name):
+        if not raw:
+            continue
+        cleaned = raw.replace("\\", "/")
+        p = Path(cleaned)
+        if p.is_absolute():
+            candidates.append(p)
+        else:
+            candidates.append(base_dir / p)
+        fname = p.name
+        if fname:
+            candidates.append(base_dir / f"{fbx_path.stem}.fbm" / fname)
+            candidates.append(base_dir / fname)
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 def load_fbx_model(path: Path) -> LoadedFBXModel:
-    """Load a binary FBX character rig (e.g. `Roxy_Rigged2.fbx`) into GPU-ready batches."""
+    """Load a binary FBX character rig (e.g. `Roxy_Rigged2.fbx` or Mixamo/Tripo FBX) into GPU-ready batches."""
     top = _read_fbx_nodes(path.read_bytes())
     _, obj_children = top["Objects"]
     _, conn_children = top["Connections"]
+
+    unit_scale_factor = 1.0
+    if "GlobalSettings" in top:
+        for sub in top["GlobalSettings"][1]:
+            if sub[0] == "Properties70":
+                for p in sub[2]:
+                    if str(p[1][0]) == "UnitScaleFactor" and len(p[1]) > 4:
+                        unit_scale_factor = float(p[1][4])
 
     models: dict[int, tuple[str, str, dict[str, tuple]]] = {}
     geoms: dict[int, tuple[str, list]] = {}
     mats_raw: dict[int, tuple[str, dict[str, tuple]]] = {}
     deformers: dict[int, tuple[str, str, list]] = {}
+    textures_raw: dict[int, tuple[str, str, str]] = {}
 
     for cname, cprops, cch in obj_children:
         oid = int(cprops[0])
@@ -758,6 +846,15 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
             mats_raw[oid] = (str(cprops[1]).removesuffix("::Material"), mpdict)
         elif cname == "Deformer":
             deformers[oid] = (str(cprops[1]).removesuffix("::SubDeformer").removesuffix("::Deformer"), str(cprops[2]), cch)
+        elif cname == "Texture":
+            rel_f = ""
+            abs_f = ""
+            for sub in cch:
+                if sub[0] == "RelativeFilename" and sub[1]:
+                    rel_f = str(sub[1][0])
+                elif sub[0] == "FileName" and sub[1]:
+                    abs_f = str(sub[1][0])
+            textures_raw[oid] = (str(cprops[1]).removesuffix("::Texture"), rel_f, abs_f)
 
     parent_of: dict[int, int] = {}
     children_of: dict[int, list[int]] = defaultdict(list)
@@ -766,9 +863,19 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
     geom_to_skin: dict[int, int] = {}
     skin_to_clusters: dict[int, list[int]] = defaultdict(list)
     cluster_to_bone: dict[int, int] = {}
+    mat_textures: dict[int, dict[str, Path]] = defaultdict(dict)
 
     for _, cp, _ in conn_children:
-        if cp[0] != "OO":
+        ctype = cp[0]
+        if ctype == "OP" and len(cp) >= 4:
+            src, dst, prop_name = int(cp[1]), int(cp[2]), str(cp[3])
+            if src in textures_raw and dst in mats_raw:
+                _tname, rel_f, abs_f = textures_raw[src]
+                resolved = _resolve_fbx_texture(path, rel_f, abs_f)
+                if resolved is not None:
+                    mat_textures[dst][prop_name] = resolved
+            continue
+        if ctype != "OO":
             continue
         src, dst = int(cp[1]), int(cp[2])
         if src in models and (dst in models or dst == 0):
@@ -785,7 +892,7 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         elif src in models and dst in deformers:
             cluster_to_bone[dst] = src
 
-    # Evaluate world matrices in FBX units (cm -> m via 0.01 scale)
+    # Evaluate world matrices in raw FBX units
     world_mats: dict[int, np.ndarray] = {}
 
     def _eval_world(oid: int) -> np.ndarray:
@@ -802,6 +909,41 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
     for oid in models:
         _eval_world(oid)
 
+    is_roxy_rig = any(m[0] == "Roxy" for m in models.values())
+
+    # Determine coordinate normalization (Roxy_Rigged2 uses fixed 0.01 cm->m; generic/Mixamo models auto-fit to ~6.20 height)
+    if is_roxy_rig:
+        coord_scale = 0.01
+        coord_offset = np.zeros(3, dtype=np.float64)
+    else:
+        raw_scale = 0.01 if unit_scale_factor <= 1.5 else 1.0
+        bb_min = np.array([math.inf, math.inf, math.inf], dtype=np.float64)
+        bb_max = np.array([-math.inf, -math.inf, -math.inf], dtype=np.float64)
+        for gid, (_gname, gcch) in geoms.items():
+            mid = geom_to_model.get(gid)
+            if mid is None:
+                continue
+            for sub in gcch:
+                if sub[0] == "Vertices":
+                    v = _decode_arr(sub[1][0]).reshape(-1, 3)
+                    if len(v) > 0:
+                        mw = world_mats[mid]
+                        vw = ((v @ mw[:3, :3].T) + mw[:3, 3][None, :]) * raw_scale
+                        bb_min = np.minimum(bb_min, vw.min(axis=0))
+                        bb_max = np.maximum(bb_max, vw.max(axis=0))
+                    break
+        raw_h = float(bb_max[1] - bb_min[1])
+        if math.isfinite(raw_h) and raw_h > 1e-4:
+            target_h = 6.20
+            norm_s = target_h / raw_h
+            coord_scale = raw_scale * norm_s
+            cx = 0.5 * float(bb_min[0] + bb_max[0])
+            cz = 0.5 * float(bb_min[2] + bb_max[2])
+            coord_offset = np.array([-cx * norm_s, -float(bb_min[1]) * norm_s, -cz * norm_s], dtype=np.float64)
+        else:
+            coord_scale = raw_scale
+            coord_offset = np.zeros(3, dtype=np.float64)
+
     # Build ordered materials list + vertex-colored clones (for Cycles Paint materials)
     materials: list[LoadedMaterial] = []
     mat_id_to_idx: dict[int, int] = {}
@@ -817,15 +959,28 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         is_em = em_fac > 0.01 and any(float(v) > 0.01 for v in em_col[:3])
         emissive = (float(em_col[0]), float(em_col[1]), float(em_col[2])) if is_em else (0.0, 0.0, 0.0)
 
+        tmap = mat_textures.get(mid_fbx, {})
+        base_tex = tmap.get("DiffuseColor") or tmap.get("BaseColor")
+        norm_tex = tmap.get("NormalMap") or tmap.get("Bump")
+        rough_tex = tmap.get("ShininessExponent") or tmap.get("Roughness")
+        metal_tex = tmap.get("ReflectionFactor") or tmap.get("Metallic")
+
+        # When a baseColor texture is bound, keep base_color white so diffuse tint doesn't darken the texture
+        bc = (1.0, 1.0, 1.0, 1.0) if base_tex is not None else (float(diff[0]), float(diff[1]), float(diff[2]), 1.0)
+
         idx = len(materials)
         materials.append(
             LoadedMaterial(
                 name=mname,
-                base_color=(float(diff[0]), float(diff[1]), float(diff[2]), 1.0),
+                base_color=bc,
                 roughness=roughness,
                 metallic=max(0.0, min(1.0, ref_fac)),
                 emissive=emissive,
                 is_emissive=is_em,
+                base_color_tex=base_tex,
+                normal_tex=norm_tex,
+                roughness_tex=rough_tex,
+                metallic_tex=metal_tex,
             )
         )
         mat_id_to_idx[mid_fbx] = idx
@@ -849,12 +1004,16 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
                 metallic=src.metallic,
                 emissive=src.emissive,
                 is_emissive=src.is_emissive,
+                base_color_tex=src.base_color_tex,
+                normal_tex=src.normal_tex,
+                roughness_tex=src.roughness_tex,
+                metallic_tex=src.metallic_tex,
             )
         )
         paint_mat_cache[base_mat_idx] = new_idx
         return new_idx
 
-    # Build canonical bone hierarchy from FBX LimbNodes + virtual secondary bones
+    # Build canonical bone hierarchy from FBX LimbNodes + optional virtual secondary bones
     limb_oids = [oid for oid, (_n, mtype, _p) in models.items() if mtype == "LimbNode"]
     limb_oid_set = set(limb_oids)
 
@@ -876,7 +1035,7 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         raw_name = models[oid][0]
         cname = FBX_BONE_TO_CANON.get(raw_name, raw_name)
         fbx_oid_to_canon[oid] = cname
-        pos = (world_mats[oid][:3, 3] * 0.01).tolist()
+        pos = (world_mats[oid][:3, 3] * coord_scale + coord_offset).tolist()
         fbx_pos_m[cname] = (float(pos[0]), float(pos[1]), float(pos[2]))
         pid = parent_of.get(oid, 0)
         fbx_parent_canon[cname] = fbx_oid_to_canon.get(pid) if pid in limb_oid_set else None
@@ -890,6 +1049,8 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
     def _tail_for(cname: str) -> tuple[float, float, float]:
         hx, hy, hz = fbx_pos_m[cname]
         if cname == "head":
+            if "mixamorig:HeadTop_End" in fbx_pos_m:
+                return fbx_pos_m["mixamorig:HeadTop_End"]
             return (hx, hy + 0.72, hz)
         if cname == "hand":
             return (hx, hy - 0.25, hz)
@@ -899,50 +1060,55 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         if cname == "root":
             return (0.0, 0.55, 0.0)
         if cname == "hips":
-            return fbx_pos_m["spine"]
+            return fbx_pos_m.get("spine", (hx, hy + 0.35, hz))
         if cname == "chest":
-            return fbx_pos_m["neck"]
+            return fbx_pos_m.get("neck", (hx, hy + 0.50, hz))
         if cname == "leftHand":
-            return fbx_pos_m.get("f_middle_01.L", (hx + 0.12, hy + 0.22, hz))
+            return fbx_pos_m.get("f_middle_01.L", fbx_pos_m.get("mixamorig:LeftHandMiddle1", (hx + 0.12, hy + 0.22, hz)))
         if cname == "rightHand":
-            return fbx_pos_m.get("f_middle_01.R", (hx - 0.20, hy - 0.18, hz + 0.05))
-        if cname.endswith(".L") and f"f_middle_02.L" in fbx_pos_m and cname.endswith("_01.L"):
+            return fbx_pos_m.get("f_middle_01.R", fbx_pos_m.get("mixamorig:RightHandMiddle1", (hx - 0.20, hy - 0.18, hz + 0.05)))
+        if cname.endswith(".L") and "f_middle_02.L" in fbx_pos_m and cname.endswith("_01.L"):
             return fbx_pos_m[cname.replace("_01.L", "_02.L")]
         if cname.endswith("_02.L") or cname.endswith("_02.R"):
             p = fbx_pos_m.get(fbx_parent_canon.get(cname, "") or "", (hx, hy, hz))
             return (hx + (hx - p[0]) * 0.7, hy + (hy - p[1]) * 0.7, hz + (hz - p[2]) * 0.7)
         if cname == "leftToes":
-            return (hx, hy - 0.04, hz + 0.20)
+            return fbx_pos_m.get("mixamorig:LeftToe_End", (hx, hy - 0.04, hz + 0.20))
         if cname == "rightToes":
-            return (hx, hy - 0.04, hz + 0.20)
+            return fbx_pos_m.get("mixamorig:RightToe_End", (hx, hy - 0.04, hz + 0.20))
         return (hx, hy + 0.18, hz)
 
     bone_specs_list: list[tuple[str, str | None, tuple[float, float, float], tuple[float, float, float]]] = []
+    if "root" not in fbx_pos_m:
+        bone_specs_list.append(("root", None, (0.0, 0.0, 0.0), (0.0, 0.55, 0.0)))
     for oid in ordered_fbx_bones:
         cname = fbx_oid_to_canon[oid]
-        bone_specs_list.append((cname, fbx_parent_canon[cname], fbx_pos_m[cname], _tail_for(cname)))
+        parent_name = fbx_parent_canon[cname]
+        if parent_name is None and cname != "root":
+            parent_name = "root"
+        bone_specs_list.append((cname, parent_name, fbx_pos_m[cname], _tail_for(cname)))
 
-    # Append 8 virtual secondary bones (under head and hips) so pigtails, halo, skirt, toast, baguette animate
-    head_p = fbx_pos_m["head"]
-    hips_p = fbx_pos_m["hips"]
-    virtual_specs: tuple[tuple[str, str, tuple[float, float, float], tuple[float, float, float]], ...] = (
-        ("leftPigtail1", "head", (0.42, 5.71, -0.05), (0.72, 5.15, -0.09)),
-        ("leftPigtail2", "leftPigtail1", (0.72, 5.15, -0.09), (0.82, 4.42, -0.15)),
-        ("rightPigtail1", "head", (-0.42, 5.71, -0.05), (-0.72, 5.15, -0.09)),
-        ("rightPigtail2", "rightPigtail1", (-0.72, 5.15, -0.09), (-0.82, 4.42, -0.15)),
-        ("halo", "head", (0.0, 6.05, 0.326), (0.0, 6.28, 0.326)),
-        ("skirt", "hips", (0.0, 3.55, 0.0), (0.0, 2.65, 0.0)),
-        ("toastBag", "hips", (-0.55, 3.60, 0.53), (-0.68, 3.25, 0.70)),
-        ("baguette", "hips", (0.52, 3.40, 0.42), (0.68, 3.00, 0.45)),
-    )
-    bone_specs_list.extend(virtual_specs)
+    # Append 8 virtual secondary bones only for the legacy Roxy rig
+    head_p = fbx_pos_m.get("head", (0.0, 5.04, 0.0))
+    if is_roxy_rig:
+        virtual_specs: tuple[tuple[str, str, tuple[float, float, float], tuple[float, float, float]], ...] = (
+            ("leftPigtail1", "head", (0.42, 5.71, -0.05), (0.72, 5.15, -0.09)),
+            ("leftPigtail2", "leftPigtail1", (0.72, 5.15, -0.09), (0.82, 4.42, -0.15)),
+            ("rightPigtail1", "head", (-0.42, 5.71, -0.05), (-0.72, 5.15, -0.09)),
+            ("rightPigtail2", "rightPigtail1", (-0.72, 5.15, -0.09), (-0.82, 4.42, -0.15)),
+            ("halo", "head", (0.0, 6.05, 0.326), (0.0, 6.28, 0.326)),
+            ("skirt", "hips", (0.0, 3.55, 0.0), (0.0, 2.65, 0.0)),
+            ("toastBag", "hips", (-0.55, 3.60, 0.53), (-0.68, 3.25, 0.70)),
+            ("baguette", "hips", (0.52, 3.40, 0.42), (0.68, 3.00, 0.45)),
+        )
+        bone_specs_list.extend(virtual_specs)
     bone_specs = tuple(bone_specs_list)
     bone_index_by_name = {b[0]: i for i, b in enumerate(bone_specs)}
 
     # Decode geometries, bind weights, and distribute into body / open-eyes / facial parts
     body_raw: list[LoadedPrimitive] = []
     eye_open_raw: dict[str, list[LoadedPrimitive]] = {"left": [], "right": []}
-    facial_buckets: dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]]] = defaultdict(list)
+    facial_buckets: dict[str, list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]]] = defaultdict(list)
 
     for gid, (_gname, gcch) in geoms.items():
         mid = geom_to_model.get(gid)
@@ -963,6 +1129,10 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         cols_idx: np.ndarray | None = None
         col_mapping = "ByPolygonVertex"
         col_ref = "Direct"
+        uvs_arr: np.ndarray | None = None
+        uvs_idx: np.ndarray | None = None
+        uv_mapping = "ByPolygonVertex"
+        uv_ref = "Direct"
         poly_mats: np.ndarray | None = None
         mat_mapping = "AllSame"
 
@@ -992,6 +1162,16 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
                         col_mapping = str(s2[1][0])
                     elif s2[0] == "ReferenceInformationType":
                         col_ref = str(s2[1][0])
+            elif sname == "LayerElementUV" and uvs_arr is None:
+                for s2 in sub[2]:
+                    if s2[0] == "UV":
+                        uvs_arr = _decode_arr(s2[1][0]).reshape(-1, 2)
+                    elif s2[0] == "UVIndex":
+                        uvs_idx = _decode_arr(s2[1][0])
+                    elif s2[0] == "MappingInformationType":
+                        uv_mapping = str(s2[1][0])
+                    elif s2[0] == "ReferenceInformationType":
+                        uv_ref = str(s2[1][0])
             elif sname == "LayerElementMaterial":
                 for s2 in sub[2]:
                     if s2[0] == "Materials":
@@ -1005,7 +1185,7 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         # Transform mesh vertices & normals into canonical Y-up world bind meters
         mw = world_mats[mid]
         rot_m = mw[:3, :3]
-        pos_w = ((verts_raw @ rot_m.T) + mw[:3, 3][None, :]) * 0.01
+        pos_w = ((verts_raw @ rot_m.T) + mw[:3, 3][None, :]) * coord_scale + coord_offset[None, :]
         if norms_arr is not None and len(norms_arr) > 0:
             n_w = norms_arr @ rot_m.T
             n_len = np.linalg.norm(n_w, axis=1, keepdims=True)
@@ -1013,7 +1193,7 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
         else:
             n_w = None
 
-        u_pos, u_norm, u_col, orig_v, tri_idx, tri_mats = _triangulate_fbx_geometry(
+        u_pos, u_norm, u_col, u_uv, orig_v, tri_idx, tri_mats = _triangulate_fbx_geometry(
             pos_w,
             pvi_raw,
             n_w,
@@ -1026,6 +1206,10 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
             col_ref,
             poly_mats,
             mat_mapping,
+            uvs_arr,
+            uvs_idx,
+            uv_mapping,
+            uv_ref,
         )
         if len(tri_idx) == 0:
             continue
@@ -1060,7 +1244,7 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
 
             orig_j = np.zeros((n_orig, 4), dtype=np.float32)
             orig_w = np.zeros((n_orig, 4), dtype=np.float32)
-            fallback_idx = float(bone_index_by_name.get(parent_canon, 0))
+            fallback_idx = float(bone_index_by_name.get(parent_canon, bone_index_by_name.get("hips", 0)))
             for vi, lst in enumerate(v_inf):
                 if not lst:
                     orig_j[vi, 0] = fallback_idx
@@ -1081,31 +1265,31 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
             joints = np.zeros((n_u, 4), dtype=np.float32)
             weights = np.zeros((n_u, 4), dtype=np.float32)
 
-            if mname in _PIGTAIL_RIGHT_MESHES:
+            if is_roxy_rig and mname in _PIGTAIL_RIGHT_MESHES:
                 i1 = bone_index_by_name["rightPigtail1"]
                 i2 = bone_index_by_name["rightPigtail2"]
                 w2 = 1.0 - _smoothstep_arr(u_pos[:, 1], 4.92, 5.52)
                 joints[:, 0], joints[:, 1] = float(i1), float(i2)
                 weights[:, 0], weights[:, 1] = 1.0 - w2, w2
-            elif mname in _PIGTAIL_LEFT_MESHES:
+            elif is_roxy_rig and mname in _PIGTAIL_LEFT_MESHES:
                 i1 = bone_index_by_name["leftPigtail1"]
                 i2 = bone_index_by_name["leftPigtail2"]
                 w2 = 1.0 - _smoothstep_arr(u_pos[:, 1], 4.92, 5.52)
                 joints[:, 0], joints[:, 1] = float(i1), float(i2)
                 weights[:, 0], weights[:, 1] = 1.0 - w2, w2
-            elif bname == "Light • outline":
+            elif is_roxy_rig and bname == "Light • outline":
                 joints[:, 0] = float(bone_index_by_name["halo"])
                 weights[:, 0] = 1.0
-            elif parent_canon == "hips" and (bname in _SKIRT_BASES or mname == "Lining.001"):
+            elif is_roxy_rig and parent_canon == "hips" and (bname in _SKIRT_BASES or mname == "Lining.001"):
                 i_hips = bone_index_by_name["hips"]
                 i_skirt = bone_index_by_name["skirt"]
                 w_sk = 1.0 - _smoothstep_arr(u_pos[:, 1], 3.30, 3.55)
                 joints[:, 0], joints[:, 1] = float(i_hips), float(i_skirt)
                 weights[:, 0], weights[:, 1] = 1.0 - w_sk, w_sk
-            elif parent_canon == "hips" and bname in _TOAST_BAG_BASES:
+            elif is_roxy_rig and parent_canon == "hips" and bname in _TOAST_BAG_BASES:
                 joints[:, 0] = float(bone_index_by_name["toastBag"])
                 weights[:, 0] = 1.0
-            elif parent_canon == "hips" and (bname in _BAGUETTE_BASES or mname in ("Pretzel.001", "Trim.002")):
+            elif is_roxy_rig and parent_canon == "hips" and (bname in _BAGUETTE_BASES or mname in ("Pretzel.001", "Trim.002")):
                 joints[:, 0] = float(bone_index_by_name["baguette"])
                 weights[:, 0] = 1.0
             else:
@@ -1127,82 +1311,99 @@ def load_fbx_model(path: Path) -> LoadedFBXModel:
             # Compact vertex buffer if multi-material split
             if len(np.unique(tri_mats)) > 1:
                 used_v, remapped = np.unique(flat_sub, return_inverse=True)
-                p_pos, p_norm, p_col = u_pos[used_v], u_norm[used_v], u_col[used_v]
+                p_pos, p_norm, p_col, p_uv = u_pos[used_v], u_norm[used_v], u_col[used_v], u_uv[used_v]
                 p_j, p_w = joints[used_v], weights[used_v]
                 p_idx = remapped.astype(np.uint32)
             else:
-                p_pos, p_norm, p_col, p_j, p_w, p_idx = u_pos, u_norm, u_col, joints, weights, flat_sub.astype(np.uint32)
-
-            if mname in _IRIS_LEFT_MESHES:
-                facial_buckets["part_iris_left"].append((p_pos, p_norm, p_col, p_idx, mat_idx))
-            elif mname in _IRIS_RIGHT_MESHES:
-                facial_buckets["part_iris_right"].append((p_pos, p_norm, p_col, p_idx, mat_idx))
-            elif mname in _MOUTH_OPEN_MESHES:
-                facial_buckets["part_mouth_open"].append((p_pos, p_norm, p_col, p_idx, mat_idx))
-            elif mname in _EYE_LEFT_OPEN_MESHES:
-                eye_open_raw["left"].append(
-                    LoadedPrimitive(p_pos, p_norm, p_col, p_j, p_w, p_idx, mat_idx, is_face=False)
+                p_pos, p_norm, p_col, p_uv, p_j, p_w, p_idx = (
+                    u_pos,
+                    u_norm,
+                    u_col,
+                    u_uv,
+                    joints,
+                    weights,
+                    flat_sub.astype(np.uint32),
                 )
-            elif mname in _EYE_RIGHT_OPEN_MESHES:
+
+            if is_roxy_rig and mname in _IRIS_LEFT_MESHES:
+                facial_buckets["part_iris_left"].append((p_pos, p_norm, p_col, p_uv, p_idx, mat_idx))
+            elif is_roxy_rig and mname in _IRIS_RIGHT_MESHES:
+                facial_buckets["part_iris_right"].append((p_pos, p_norm, p_col, p_uv, p_idx, mat_idx))
+            elif is_roxy_rig and mname in _MOUTH_OPEN_MESHES:
+                facial_buckets["part_mouth_open"].append((p_pos, p_norm, p_col, p_uv, p_idx, mat_idx))
+            elif is_roxy_rig and mname in _EYE_LEFT_OPEN_MESHES:
+                eye_open_raw["left"].append(
+                    LoadedPrimitive(p_pos, p_norm, p_col, p_j, p_w, p_idx, mat_idx, is_face=False, uv=p_uv)
+                )
+            elif is_roxy_rig and mname in _EYE_RIGHT_OPEN_MESHES:
                 eye_open_raw["right"].append(
-                    LoadedPrimitive(p_pos, p_norm, p_col, p_j, p_w, p_idx, mat_idx, is_face=False)
+                    LoadedPrimitive(p_pos, p_norm, p_col, p_j, p_w, p_idx, mat_idx, is_face=False, uv=p_uv)
                 )
             else:
                 body_raw.append(
-                    LoadedPrimitive(p_pos, p_norm, p_col, p_j, p_w, p_idx, mat_idx, is_face=(mname == "Roxy"))
+                    LoadedPrimitive(p_pos, p_norm, p_col, p_j, p_w, p_idx, mat_idx, is_face=(mname == "Roxy"), uv=p_uv)
                 )
 
-    # Build facial overlay parts + procedural eyelids/happy/closed mouth
-    facial_pivots = {
-        "part_iris_left": np.array([-0.168, 5.316, 0.35], dtype=np.float32),
-        "part_iris_right": np.array([0.168, 5.316, 0.35], dtype=np.float32),
-        "part_mouth_open": np.array([0.0, 5.10, 0.35], dtype=np.float32),
-    }
-    hx, hy, hz = head_p
+    # Build facial overlay parts + procedural eyelids/happy/closed mouth (legacy Roxy rig only)
     facial_parts: dict[str, LoadedFacialPart] = {}
-    for pname, raw_items in facial_buckets.items():
-        piv = facial_pivots[pname]
-        prims = [
-            LoadedPrimitive(
-                pos=(pos - piv[None, :]).astype(np.float32),
-                norm=norm.astype(np.float32),
-                col=col.astype(np.float32),
-                joints=np.zeros((len(pos), 4), dtype=np.float32),
-                weights=np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (len(pos), 1)),
-                indices=idx.astype(np.uint32),
-                material_idx=mat_idx,
-                is_face=False,
+    if is_roxy_rig:
+        facial_pivots = {
+            "part_iris_left": np.array([-0.168, 5.316, 0.35], dtype=np.float32),
+            "part_iris_right": np.array([0.168, 5.316, 0.35], dtype=np.float32),
+            "part_mouth_open": np.array([0.0, 5.10, 0.35], dtype=np.float32),
+        }
+        hx, hy, hz = head_p
+        for pname, raw_items in facial_buckets.items():
+            piv = facial_pivots[pname]
+            prims = [
+                LoadedPrimitive(
+                    pos=(pos - piv[None, :]).astype(np.float32),
+                    norm=norm.astype(np.float32),
+                    col=col.astype(np.float32),
+                    joints=np.zeros((len(pos), 4), dtype=np.float32),
+                    weights=np.tile(np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32), (len(pos), 1)),
+                    indices=idx.astype(np.uint32),
+                    material_idx=mat_idx,
+                    is_face=False,
+                    uv=uv.astype(np.float32),
+                )
+                for pos, norm, col, uv, idx, mat_idx in raw_items
+            ]
+            facial_parts[pname] = LoadedFacialPart(
+                name=pname,
+                pivot_rel_head=(float(piv[0] - hx), float(piv[1] - hy), float(piv[2] - hz)),
+                primitives=_merge_primitives(prims),
             )
-            for pos, norm, col, idx, mat_idx in raw_items
-        ]
-        facial_parts[pname] = LoadedFacialPart(
-            name=pname,
-            pivot_rel_head=(float(piv[0] - hx), float(piv[1] - hy), float(piv[2] - hz)),
-            primitives=_merge_primitives(prims),
-        )
 
-    face_front_pos = None
-    face_front_col = None
-    face_prims = [p for p in body_raw if p.is_face and p.material_idx == mat_idx_by_name.get("Airbrush • blush", -1)]
-    if face_prims:
-        fp_pos = np.vstack([p.pos for p in face_prims])
-        fp_col = np.vstack([p.col for p in face_prims])
-        f_mask = (fp_pos[:, 2] > 0.15) & (fp_pos[:, 1] > 4.95) & (fp_pos[:, 1] < 5.55)
-        if np.any(f_mask):
-            face_front_pos = fp_pos[f_mask]
-            face_front_col = fp_col[f_mask]
+        face_front_pos = None
+        face_front_col = None
+        face_prims = [p for p in body_raw if p.is_face and p.material_idx == mat_idx_by_name.get("Airbrush • blush", -1)]
+        if face_prims:
+            fp_pos = np.vstack([p.pos for p in face_prims])
+            fp_col = np.vstack([p.col for p in face_prims])
+            f_mask = (fp_pos[:, 2] > 0.15) & (fp_pos[:, 1] > 4.95) & (fp_pos[:, 1] < 5.55)
+            if np.any(f_mask):
+                face_front_pos = fp_pos[f_mask]
+                face_front_col = fp_col[f_mask]
 
-    facial_parts.update(_build_procedural_facial_parts(head_p, mat_idx_by_name, face_front_pos, face_front_col))
+        facial_parts.update(_build_procedural_facial_parts(head_p, mat_idx_by_name, face_front_pos, face_front_col))
 
-    part_anchors = {
-        "head_top": (0.0, 1.32, 0.15),
-        "eye_center": (0.0, 0.28, 0.35),
-        "head_center": (0.0, 0.38, 0.05),
-        "hp_left": (-0.45, 0.26, 0.05),
-        "hp_right": (0.45, 0.26, 0.05),
-        "toast": (-0.68, 3.25, 0.68),
-        "baguette": (0.64, 3.05, 0.45),
-    }
+        part_anchors = {
+            "head_top": (0.0, 1.32, 0.15),
+            "eye_center": (0.0, 0.28, 0.35),
+            "head_center": (0.0, 0.38, 0.05),
+            "hp_left": (-0.45, 0.26, 0.05),
+            "hp_right": (0.45, 0.26, 0.05),
+            "toast": (-0.68, 3.25, 0.68),
+            "baguette": (0.64, 3.05, 0.45),
+        }
+    else:
+        head_top_y = max(0.85, float(_tail_for("head")[1] - head_p[1]) + 0.35) if "head" in fbx_pos_m else 1.2
+        part_anchors = {
+            "head_top": (0.0, head_top_y, 0.12),
+            "eye_center": (0.0, head_top_y * 0.36, 0.30),
+            "head_center": (0.0, head_top_y * 0.42, 0.05),
+        }
 
     return LoadedFBXModel(
         bone_specs=bone_specs,

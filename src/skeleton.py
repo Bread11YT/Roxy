@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import ASSETS_DIR
 
-MAX_BONES = 56
+MAX_BONES = 80
 
 # Standard VRM 1.0 Humanoid bone hierarchy + Roxy_Rigged2.fbx skeleton + secondary bones in Y-up space (+Z forward).
 # Anatomical convention: +X = character's Left (viewer's right), -X = character's Right (viewer's left).
@@ -79,6 +79,7 @@ HUMANOID_ALIASES: dict[str, str] = {
     "mixamorighead": "head",
     "leftshoulder": "leftShoulder",
     "shoulderl": "leftShoulder",
+    "mixamorigleftshoulder": "leftShoulder",
     "leftupperarm": "leftUpperArm",
     "leftarm": "leftUpperArm",
     "upperarml": "leftUpperArm",
@@ -92,6 +93,7 @@ HUMANOID_ALIASES: dict[str, str] = {
     "mixamoriglefthand": "leftHand",
     "rightshoulder": "rightShoulder",
     "shoulderr": "rightShoulder",
+    "mixamorigrightshoulder": "rightShoulder",
     "rightupperarm": "rightUpperArm",
     "rightarm": "rightUpperArm",
     "upperarmr": "rightUpperArm",
@@ -118,6 +120,7 @@ HUMANOID_ALIASES: dict[str, str] = {
     "mixamorigleftfoot": "leftFoot",
     "lefttoes": "leftToes",
     "toel": "leftToes",
+    "mixamoriglefttoebase": "leftToes",
     "rightupperleg": "rightUpperLeg",
     "rightupleg": "rightUpperLeg",
     "rightthigh": "rightUpperLeg",
@@ -133,6 +136,7 @@ HUMANOID_ALIASES: dict[str, str] = {
     "mixamorigrightfoot": "rightFoot",
     "righttoes": "rightToes",
     "toer": "rightToes",
+    "mixamorigrighttoebase": "rightToes",
 }
 
 
